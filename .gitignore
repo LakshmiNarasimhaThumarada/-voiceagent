@@ -1,0 +1,92 @@
+# ==========================================
+# Secrets & Environment Variables (NEVER commit!)
+# ==========================================
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# ==========================================
+# Python / FastAPI / Testing
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ==========================================
+# Node.js / Next.js
+# ==========================================
+node_modules/
+.next/
+out/
+dist/
+.turbo/
+.vercel/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ==========================================
+# Database, Redis & Docker Runtime Data
+# ==========================================
+dump.rdb
+*.dump
+*.sql.gz
+*.sqlite
+*.sqlite3
+infra/postgres/data/
+infra/redis/data/
+
+# ==========================================
+# Logs & Temp Files
+# ==========================================
+*.log
+logs/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+
+# ==========================================
+# Test & Load Artifacts
+# ==========================================
+tests/e2e/playwright-report/
+tests/e2e/test-results/
+playwright-report/
+test-results/
+tests/load/results/
+
+# ==========================================
+# OS & IDE
+# ==========================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
