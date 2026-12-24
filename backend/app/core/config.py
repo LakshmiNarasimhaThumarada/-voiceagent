@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     openai_realtime_model: str = "gpt-realtime"
     openai_realtime_voice: str = "alloy"
 
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-20b"
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
     langsmith_tracing: bool = False
     langsmith_api_key: str = ""
     otel_exporter_otlp_endpoint: str = ""

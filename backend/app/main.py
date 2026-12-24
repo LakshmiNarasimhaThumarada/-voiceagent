@@ -6,7 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.redis import close_redis_client
+from app.core.security_headers import install_security_headers
 from app.db.session import engine
+from app.monitoring.observability import configure_monitoring
+from app.ws.gateway import ws_router
 
 settings = get_settings()
 
@@ -35,7 +38,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    install_security_headers(app)
+    configure_monitoring(app)
+
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+    app.include_router(ws_router)
     return app
 
 

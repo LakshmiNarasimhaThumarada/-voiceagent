@@ -1,0 +1,219 @@
+"""Free-tier natural-language intent router (Groq -> Gemini -> deterministic fallback).
+
+Translates a spoken transcript from the browser Web Speech API into a typed tool call
+that is then executed through the EXACT same RBAC-checked, generation_id-fenced
+LangGraph graph used by OpenAI Realtime.
+"""
+
+import json
+import re
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+from app.tools.visitor import get_realtime_tool_definitions
+
+SYSTEM_PROMPT = """You are VoicePilot, the voice assistant for a jobs portal.
+Given a user's spoken request, respond ONLY with a JSON object choosing ONE tool call:
+{
+  "tool_name": "<exact tool name from the list>",
+  "arguments": { ... },
+  "reply": "<short friendly spoken acknowledgment>"
+}
+Rules:
+- Use only the tools provided.
+- Never invent jobs, salaries, or deadlines.
+- For "Java developer jobs for freshers": tool_name="search_jobs", arguments={"q":"Java","freshers_only":true}.
+- For "remote jobs in Hyderabad": tool_name="search_jobs", arguments={"work_mode":"remote","location":"Hyderabad"}.
+- For "salaries above 5 LPA": tool_name="search_jobs", arguments={"salary_min_lpa":5}.
+- For "government jobs closing this week": tool_name="search_jobs", arguments={"sector":"government","closing_within_days":7}.
+- For "open/explain the first/second job": tool_name="get_job_details", arguments={"job_ref":"1" or "2"}.
+- For "compare these jobs": tool_name="compare_jobs", arguments={"job_refs":["1","2"]}.
+- For "open application link": tool_name="open_application_link", arguments={"job_ref":"1"}.
+- For navigating pages (home, jobs, government, articles, exams, dashboard, login, admin): tool_name="navigate_to_page".
+- Output raw JSON only, no markdown fences."""
+
+
+def _parse_json_decision(raw_text: str) -> tuple[str, dict[str, Any], str] | None:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
+    try:
+        obj = json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not match:
+            return None
+        try:
+            obj = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+    tool_name = str(obj.get("tool_name", "")).strip()
+    args = obj.get("arguments")
+    reply = str(obj.get("reply", "")).strip()
+    if not tool_name or not isinstance(args, dict):
+        return None
+    return tool_name, args, reply
+
+
+def _tool_summary_text(role: str) -> str:
+    defs = get_realtime_tool_definitions(role)
+    return "\n".join(f"- {d['name']}: {d['description']}" for d in defs)
+
+
+async def _call_groq(text: str, role: str) -> tuple[str, dict[str, Any], str] | None:
+    settings = get_settings()
+    if not settings.groq_api_key:
+        return None
+    prompt = f"{SYSTEM_PROMPT}\n\nAvailable tools:\n{_tool_summary_text(role)}"
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.groq_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.groq_model,
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": text},
+                ],
+            },
+        )
+    if resp.status_code >= 400:
+        return None
+    content = resp.json()["choices"][0]["message"]["content"]
+    return _parse_json_decision(str(content))
+
+
+async def _call_gemini(text: str, role: str) -> tuple[str, dict[str, Any], str] | None:
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        return None
+    prompt = f"{SYSTEM_PROMPT}\n\nAvailable tools:\n{_tool_summary_text(role)}\n\nUser request: {text}"
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{settings.gemini_model}:generateContent"
+    )
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.post(
+            url,
+            headers={
+                "x-goog-api-key": settings.gemini_api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0},
+            },
+        )
+    if resp.status_code >= 400:
+        return None
+    candidates = resp.json().get("candidates") or []
+    if not candidates:
+        return None
+    parts = candidates[0].get("content", {}).get("parts") or []
+    raw_text = "".join(str(p.get("text", "")) for p in parts)
+    return _parse_json_decision(raw_text)
+
+
+def _rule_based_fallback(text: str, role: str) -> tuple[str, dict[str, Any], str]:
+    low = text.lower().strip()
+
+    if role == "admin":
+        if "pending" in low:
+            return "admin_list_pending_jobs", {}, "Checking pending job posts."
+        if "expir" in low:
+            return "admin_list_expiring_jobs", {"days": 1}, "Checking jobs expiring soon."
+        if "stat" in low or "traffic" in low:
+            return "admin_get_traffic_stats", {}, "Loading website traffic statistics."
+        if "report" in low:
+            return "admin_generate_weekly_report", {}, "Generating weekly report."
+
+    if "article" in low:
+        return "read_article_or_exam", {"kind": "article"}, "Opening career articles."
+    if "exam" in low:
+        return "read_article_or_exam", {"kind": "exam"}, "Opening exam guides."
+    if "compare" in low:
+        return "compare_jobs", {"job_refs": ["1", "2"]}, "Comparing the top two jobs."
+    if "apply" in low and ("link" in low or "open" in low or "page" in low):
+        return "open_application_link", {"job_ref": "1"}, "Opening the official application link."
+    if "explain" in low or "detail" in low or "eligib" in low:
+        ref = "2" if ("second" in low or " 2" in low) else "1"
+        return "get_job_details", {"job_ref": ref}, f"Opening details for job {ref}."
+    if "saved" in low:
+        return "list_saved_jobs", {}, "Opening saved jobs."
+    if "save" in low:
+        return "save_job", {"job_ref": "1"}, "Saving the job."
+    if "home" in low:
+        return "navigate_to_page", {"page": "home"}, "Going to the homepage."
+
+    args: dict[str, Any] = {}
+    if "government" in low or "govt" in low:
+        args["sector"] = "government"
+    elif "private" in low:
+        args["sector"] = "private"
+    if "remote" in low:
+        args["work_mode"] = "remote"
+    elif "hybrid" in low:
+        args["work_mode"] = "hybrid"
+    if "fresher" in low:
+        args["freshers_only"] = True
+    if "week" in low or "closing" in low:
+        args["closing_within_days"] = 7
+
+    sal_match = re.search(r"(\d+)\s*lpa", low)
+    if sal_match:
+        args["salary_min_lpa"] = float(sal_match.group(1))
+
+    for city in ("hyderabad", "bengaluru", "bangalore", "chennai", "pune", "visakhapatnam", "vijayawada"):
+        if city in low:
+            args["location"] = "Bengaluru" if city == "bangalore" else city.title()
+            break
+
+    for kw in ("java", "python", "react", "nurse", "electrical", "mechanical", "banking", "intern"):
+        if kw in low:
+            args["q"] = kw.title()
+            break
+
+    return "search_jobs", args, "Searching verified jobs for you."
+
+
+async def transcribe_audio_with_groq(
+    audio_bytes: bytes,
+    filename: str = "speech.webm",
+    content_type: str = "audio/webm",
+) -> str:
+    """Transcribes user mic audio using Groq's free Whisper endpoint (whisper-large-v3-turbo)."""
+    settings = get_settings()
+    if not settings.groq_api_key:
+        raise RuntimeError(
+            "GROQ_API_KEY is not configured in backend .env. Add it and restart the backend."
+        )
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+            data={"model": "whisper-large-v3-turbo", "language": "en"},
+            files={"file": (filename, audio_bytes, content_type)},
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Groq Whisper failed ({resp.status_code}): {resp.text[:200]}")
+    return str(resp.json().get("text", "")).strip()
+
+
+async def route_utterance(text: str, role: str) -> tuple[str, dict[str, Any], str, str]:
+    """Returns (tool_name, arguments, reply_hint, provider_used)."""
+    for provider, fn in (("groq", _call_groq), ("gemini", _call_gemini)):
+        try:
+            decision = await fn(text, role)
+            if decision is not None:
+                return decision[0], decision[1], decision[2], provider
+        except Exception:
+            continue
+
+    tool_name, args, reply = _rule_based_fallback(text, role)
+    return tool_name, args, reply, "fallback"
