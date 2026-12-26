@@ -5,6 +5,7 @@ that is then executed through the EXACT same RBAC-checked, generation_id-fenced
 LangGraph graph used by OpenAI Realtime.
 """
 
+import base64
 import json
 import re
 from typing import Any
@@ -193,16 +194,100 @@ async def transcribe_audio_with_groq(
         raise RuntimeError(
             "GROQ_API_KEY is not configured in backend .env. Add it and restart the backend."
         )
+    if len(audio_bytes) < 16000:
+        raise RuntimeError(
+            "Recording was too short (<0.5s). Speak for at least 1–2 seconds before clicking Stop & Send."
+        )
+    # Detect actual format from magic bytes first so WAV is never mislabeled as WebM!
+    head = audio_bytes[:12]
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        clean_mime, clean_ext = "audio/wav", "wav"
+    elif head[:4] == b"\x1aE\xdf\xa3":
+        clean_mime, clean_ext = "audio/webm", "webm"
+    elif head[:4] == b"OggS":
+        clean_mime, clean_ext = "audio/ogg", "ogg"
+    else:
+        clean_mime = content_type.split(";", 1)[0].strip().lower() or "audio/wav"
+        clean_ext = (
+            "m4a"
+            if "mp4" in clean_mime
+            else "ogg"
+            if "ogg" in clean_mime
+            else "wav"
+            if "wav" in clean_mime
+            else "webm"
+        )
+    clean_name = f"speech.{clean_ext}"
+
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {settings.groq_api_key}"},
             data={"model": "whisper-large-v3-turbo", "language": "en"},
-            files={"file": (filename, audio_bytes, content_type)},
+            files={"file": (clean_name, audio_bytes, clean_mime)},
         )
     if resp.status_code >= 400:
-        raise RuntimeError(f"Groq Whisper failed ({resp.status_code}): {resp.text[:200]}")
+        msg = (
+            f"Groq Whisper failed ({resp.status_code}, bytes={len(audio_bytes)}, "
+            f"mime={clean_mime}, file={clean_name}, head={head.hex()}): {resp.text[:300]}"
+        )
+        print(msg, flush=True)
+        raise RuntimeError(msg)
     return str(resp.json().get("text", "")).strip()
+
+
+async def transcribe_audio_with_gemini(
+    audio_bytes: bytes,
+    mime_type: str = "audio/wav",
+) -> str:
+    """Fallback native-audio transcription using Google Gemini (no Whisper needed)."""
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+    clean_mime = mime_type.split(";", 1)[0].strip().lower() or "audio/wav"
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{settings.gemini_model}:generateContent"
+    )
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(
+            url,
+            headers={
+                "x-goog-api-key": settings.gemini_api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": (
+                                    "Transcribe the spoken English words from this audio clip. "
+                                    "Return ONLY the exact transcript text, nothing else."
+                                )
+                            },
+                            {
+                                "inline_data": {
+                                    "mime_type": clean_mime,
+                                    "data": b64_audio,
+                                }
+                            },
+                        ]
+                    }
+                ],
+                "generationConfig": {"temperature": 0},
+            },
+        )
+    if resp.status_code >= 400:
+        msg = f"Gemini audio failed ({resp.status_code}): {resp.text[:250]}"
+        print(msg, flush=True)
+        raise RuntimeError(msg)
+    candidates = resp.json().get("candidates") or []
+    if not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts") or []
+    return "".join(str(p.get("text", "")) for p in parts).strip()
 
 
 async def route_utterance(text: str, role: str) -> tuple[str, dict[str, Any], str, str]:

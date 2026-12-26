@@ -18,8 +18,10 @@ import {
   sendVoiceUtterance,
   speakBrowserText,
   stopBrowserSpeech,
+  unlockAudioPlayback,
   type LiveVoiceConnection,
 } from "@/voice/client";
+import { startWavRecorder, type WavRecorderHandle } from "@/voice/wav-recorder";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 
@@ -78,15 +80,15 @@ export function VoiceDock() {
   const [pendingConfirmation, setPendingConfirmation] =
     useState<PendingConfirmationCard | null>(null);
   const [lastSummary, setLastSummary] = useState<string | null>(null);
+  const [replyAudioUrl, setReplyAudioUrl] = useState<string | null>(null);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
   const [chatLog, setChatLog] = useState<{ role: "user" | "assistant"; text: string }[]>([]);
 
   const generationRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const rtcRef = useRef<LiveVoiceConnection | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const meterCleanupRef = useRef<(() => void) | null>(null);
+  const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
+  const timerRef = useRef<number | null>(null);
 
   const handleCommand = useCallback(
     (cmd: UICommandEnvelope) => {
@@ -123,7 +125,8 @@ export function VoiceDock() {
 
   useEffect(() => {
     return () => {
-      meterCleanupRef.current?.();
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      wavRecorderRef.current?.cancel();
       rtcRef.current?.close();
       wsRef.current?.close();
     };
@@ -181,6 +184,7 @@ export function VoiceDock() {
   async function runUtterance(text: string, speakReply = true) {
     const cleaned = text.trim();
     if (!cleaned) return;
+    unlockAudioPlayback();
     setChatLog((prev) => [...prev.slice(-9), { role: "user", text: cleaned }]);
     try {
       setStatusMessage("Thinking...");
@@ -192,7 +196,7 @@ export function VoiceDock() {
       setStatusMessage(`Done via ${result.provider.toUpperCase()} → ${result.tool_name}`);
       result.ui_commands.forEach(handleCommand);
       if (speakReply && voiceReplyEnabled && replyText) {
-        speakBrowserText(replyText);
+        speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Could not process voice command.");
@@ -201,98 +205,21 @@ export function VoiceDock() {
 
   async function startBrowserVoice() {
     if (typeof window === "undefined") return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    unlockAudioPlayback();
+    if (!navigator.mediaDevices?.getUserMedia) {
       setStatusMessage("Microphone recording is not supported in this browser.");
       return;
     }
 
     stopBrowserSpeech();
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-      // Live Web Audio volume meter so you can visually see the mic hearing you!
-      const AudioCtx =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      let rafId = 0;
+      const handle = await startWavRecorder((level) => setMicLevel(level));
+      wavRecorderRef.current = handle;
       const startedAt = Date.now();
-      const timerId = window.setInterval(() => {
+      setRecordSeconds(0);
+      timerRef.current = window.setInterval(() => {
         setRecordSeconds(Math.floor((Date.now() - startedAt) / 1000));
       }, 250);
-      const tickMeter = () => {
-        analyser.getByteFrequencyData(dataArray);
-        const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
-        setMicLevel(Math.min(100, Math.round(avg * 2.2)));
-        rafId = window.requestAnimationFrame(tickMeter);
-      };
-      tickMeter();
-      meterCleanupRef.current = () => {
-        window.cancelAnimationFrame(rafId);
-        window.clearInterval(timerId);
-        setMicLevel(0);
-        setRecordSeconds(0);
-        void audioCtx.close().catch(() => undefined);
-      };
-
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-          ? "audio/webm"
-          : "";
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-      recorder.onstop = async () => {
-        meterCleanupRef.current?.();
-        meterCleanupRef.current = null;
-        stream.getTracks().forEach((track) => track.stop());
-        const chunks = audioChunksRef.current;
-        audioChunksRef.current = [];
-        mediaRecorderRef.current = null;
-        if (!chunks.length) {
-          setStatusMessage("No audio recorded.");
-          return;
-        }
-        try {
-          setStatusMessage("Transcribing with Groq Whisper...");
-          const sid = await ensureSession();
-          const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-          const result = await sendVoiceAudio(sid, blob, generationRef.current);
-          setTypedCommand(result.transcript);
-          const replyText = result.spoken_hint || result.result_summary;
-          setLastSummary(replyText);
-          setChatLog((prev) => [
-            ...prev.slice(-8),
-            { role: "user", text: result.transcript },
-            { role: "assistant", text: replyText },
-          ]);
-          setStatusMessage(`Done via ${result.provider.toUpperCase()} → ${result.tool_name}`);
-          result.ui_commands.forEach(handleCommand);
-          if (voiceReplyEnabled && replyText) {
-            speakBrowserText(replyText);
-          }
-        } catch (err) {
-          setStatusMessage(
-            err instanceof Error ? err.message : "Could not transcribe voice recording."
-          );
-        }
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start(250);
       setListening(true);
       setStatusMessage("Recording... speak now, then click Stop & Send!");
     } catch (err) {
@@ -304,9 +231,42 @@ export function VoiceDock() {
 
   async function stopOrInterrupt() {
     stopBrowserSpeech();
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
+    if (wavRecorderRef.current) {
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      const wavBlob = wavRecorderRef.current.stop();
+      wavRecorderRef.current = null;
       setListening(false);
+      setRecordSeconds(0);
+
+      if (wavBlob.size < 16000) {
+        setStatusMessage("Recording too short (<0.5s) — speak for 1–2 seconds before clicking Stop & Send.");
+        return;
+      }
+      try {
+        setStatusMessage("Transcribing with Groq Whisper...");
+        const sid = await ensureSession();
+        const result = await sendVoiceAudio(sid, wavBlob, generationRef.current);
+        setTypedCommand(result.transcript);
+        const replyText = result.spoken_hint || result.result_summary;
+        setLastSummary(replyText);
+        setChatLog((prev) => [
+          ...prev.slice(-8),
+          { role: "user", text: result.transcript },
+          { role: "assistant", text: replyText },
+        ]);
+        setStatusMessage(`Done via ${result.provider.toUpperCase()} → ${result.tool_name}`);
+        result.ui_commands.forEach(handleCommand);
+        if (voiceReplyEnabled && replyText) {
+          speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
+        }
+      } catch (err) {
+        setStatusMessage(
+          err instanceof Error ? err.message : "Could not transcribe voice recording."
+        );
+      }
       return;
     }
     setListening(false);
@@ -496,13 +456,25 @@ export function VoiceDock() {
             {lastSummary && (
               <button
                 type="button"
-                onClick={() => speakBrowserText(lastSummary)}
+                onClick={() => {
+                  unlockAudioPlayback();
+                  speakBrowserText(lastSummary, setStatusMessage, setReplyAudioUrl);
+                }}
                 className="font-semibold text-indigo-600 hover:text-indigo-700"
               >
                 ↻ Replay reply
               </button>
             )}
           </div>
+
+          {replyAudioUrl && (
+            <audio
+              controls
+              src={replyAudioUrl}
+              className="mt-2 h-8 w-full"
+              aria-label="AI voice reply audio player"
+            />
+          )}
 
           {externalLink && (
             <a

@@ -24,7 +24,15 @@ from app.schemas.voice import (
     VoiceSessionCreateOut,
     VoiceSessionStateOut,
 )
-from app.voice.free_agent import route_utterance, transcribe_audio_with_groq
+from pydantic import BaseModel, Field
+
+import io
+from fastapi.responses import StreamingResponse
+from app.voice.free_agent import (
+    route_utterance,
+    transcribe_audio_with_gemini,
+    transcribe_audio_with_groq,
+)
 from app.voice.sessions import (
     OPENAI_WEBRTC_URL,
     SESSION_TTL_SECONDS,
@@ -341,14 +349,28 @@ async def handle_audio_utterance(
     if len(audio_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Audio clip too large (max 10 MB).")
 
+    filename = file.filename or "speech.wav"
+    content_type = file.content_type or "audio/wav"
+    errors: list[str] = []
+    transcript = ""
+
+    # 1. Try Groq Whisper first (fastest), then automatically fall back to Gemini native audio.
     try:
         transcript = await transcribe_audio_with_groq(
-            audio_bytes,
-            filename=file.filename or "speech.webm",
-            content_type=file.content_type or "audio/webm",
+            audio_bytes, filename=filename, content_type=content_type
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        errors.append(str(exc))
+        if "too short" in str(exc).lower():
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            transcript = await transcribe_audio_with_gemini(audio_bytes, mime_type=content_type)
+        except RuntimeError as gem_exc:
+            errors.append(str(gem_exc))
+            raise HTTPException(
+                status_code=503,
+                detail=" | ".join(errors),
+            ) from gem_exc
 
     if not transcript:
         raise HTTPException(
@@ -363,6 +385,41 @@ async def handle_audio_utterance(
         user=user,
         db=db,
     )
+
+
+_TTS_CACHE: dict[tuple[str, str], bytes] = {}
+
+
+class TtsRequestIn(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    voice: str = Field(default="en-IN-NeerjaNeural", max_length=80)
+
+
+@router.post("/tts", summary="Synthesize natural neural AI speech (MP3) using edge-tts")
+async def synthesize_speech(payload: TtsRequestIn) -> StreamingResponse:
+    import edge_tts
+
+    cleaned_text = payload.text.strip()
+    cache_key = (payload.voice, cleaned_text)
+    if cache_key in _TTS_CACHE:
+        return StreamingResponse(io.BytesIO(_TTS_CACHE[cache_key]), media_type="audio/mpeg")
+
+    audio_buffer = io.BytesIO()
+    try:
+        communicate = edge_tts.Communicate(cleaned_text, payload.voice)
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio":
+                audio_buffer.write(chunk["data"])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Neural TTS unavailable: {exc}",
+        ) from exc
+
+    audio_bytes = audio_buffer.getvalue()
+    if len(_TTS_CACHE) < 100 and len(audio_bytes) < 512_000:
+        _TTS_CACHE[cache_key] = audio_bytes
+    return StreamingResponse(io.BytesIO(audio_bytes), media_type="audio/mpeg")
 
 
 @router.post(

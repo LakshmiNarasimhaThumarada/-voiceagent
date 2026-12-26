@@ -96,7 +96,13 @@ export async function sendVoiceAudio(
   generationId: number
 ): Promise<UtteranceResponse> {
   const form = new FormData();
-  const ext = audioBlob.type.includes("mp4") ? "m4a" : audioBlob.type.includes("ogg") ? "ogg" : "webm";
+  const ext = audioBlob.type.includes("wav")
+    ? "wav"
+    : audioBlob.type.includes("mp4")
+      ? "m4a"
+      : audioBlob.type.includes("ogg")
+        ? "ogg"
+        : "webm";
   form.append("file", audioBlob, `speech.${ext}`);
   form.append("generation_id", String(generationId));
 
@@ -114,7 +120,39 @@ export async function sendVoiceAudio(
   return (await res.json()) as UtteranceResponse;
 }
 
-export function speakBrowserText(text: string): void {
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeAudioUrl: string | null = null;
+
+function getOrCreateAudioEl(): HTMLAudioElement {
+  if (!activeAudioEl) {
+    activeAudioEl = new Audio();
+    activeAudioEl.preload = "auto";
+    activeAudioEl.volume = 1.0;
+  }
+  return activeAudioEl;
+}
+
+/**
+ * Unlocks audio playback synchronously inside a button click so Microsoft Edge / Chrome
+ * allow playing the neural TTS MP3 even after async fetch() calls finish.
+ */
+export function unlockAudioPlayback(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const audio = getOrCreateAudioEl();
+    // Tiny silent WAV data URI unlocks the element's autoplay gesture token.
+    audio.src =
+      "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
+    const p = audio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => undefined);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function speakWithBrowserFallback(text: string): void {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   const synth = window.speechSynthesis;
   synth.cancel();
@@ -134,7 +172,6 @@ export function speakBrowserText(text: string): void {
     utterance.voice = preferred;
   }
 
-  // Edge/Chrome sometimes stall if speak() runs immediately after cancel().
   window.setTimeout(() => {
     try {
       synth.speak(utterance);
@@ -144,9 +181,73 @@ export function speakBrowserText(text: string): void {
   }, 50);
 }
 
+/**
+ * Plays natural neural AI speech (MP3) synthesized by FastAPI (`edge-tts`).
+ * Falls back cleanly to browser Web Speech synthesis if offline/unavailable.
+ */
+export function speakBrowserText(
+  text: string,
+  onStatus?: (msg: string) => void,
+  onAudioUrl?: (url: string | null) => void
+): void {
+  if (typeof window === "undefined") return;
+  const trimmed = text.trim().slice(0, 600);
+  if (!trimmed) return;
+
+  stopBrowserSpeech();
+
+  void (async () => {
+    try {
+      onStatus?.("Generating AI voice...");
+      const res = await fetch(`${API_BASE}/voice/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: trimmed, voice: "en-IN-NeerjaNeural" }),
+      });
+      if (!res.ok) {
+        onStatus?.("Using browser voice fallback...");
+        speakWithBrowserFallback(trimmed);
+        return;
+      }
+      const blob = await res.blob();
+      if (!blob.size) {
+        speakWithBrowserFallback(trimmed);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      onAudioUrl?.(url);
+      const audio = getOrCreateAudioEl();
+      audio.src = url;
+      audio.volume = 1.0;
+      activeAudioUrl = url;
+      audio.onended = () => {
+        onStatus?.("Finished speaking.");
+      };
+      onStatus?.("🔊 Speaking...");
+      await audio.play();
+    } catch {
+      onStatus?.("Autoplay blocked — press ▶ on the audio player below.");
+    }
+  })();
+}
+
 export function stopBrowserSpeech(): void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  window.speechSynthesis.cancel();
+  if (typeof window === "undefined") return;
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.currentTime = 0;
+    } catch {
+      // noop
+    }
+  }
+  if (activeAudioUrl) {
+    URL.revokeObjectURL(activeAudioUrl);
+    activeAudioUrl = null;
+  }
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
 }
 
 export async function cancelVoiceTurn(
