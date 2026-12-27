@@ -113,12 +113,13 @@ async def test_admin_rbac_lifecycle_and_two_step_confirmation() -> None:
             )
             assert create_res.status_code == 201
             created_job_id = create_res.json()["id"]
-            assert (await anon.get(f"/api/v1/jobs/{test_slug}")).status_code == 404
+            assert (await anon.get(f"/api/v1/jobs/{test_slug}")).status_code == 401
+            assert (await seeker.get(f"/api/v1/jobs/{test_slug}")).status_code == 404
 
             pub_res = await admin.post(f"/api/v1/admin/jobs/{created_job_id}/publish")
             assert pub_res.status_code == 200
             assert pub_res.json()["status"] == "published"
-            assert (await anon.get(f"/api/v1/jobs/{test_slug}")).status_code == 200
+            assert (await seeker.get(f"/api/v1/jobs/{test_slug}")).status_code == 200
 
             # Two-step confirmation: DB must NOT change until approved.
             async with AsyncSessionLocal() as session:
@@ -136,7 +137,7 @@ async def test_admin_rbac_lifecycle_and_two_step_confirmation() -> None:
                 )
                 conf_id = str(conf.id)
 
-            still_old = (await anon.get(f"/api/v1/jobs/{test_slug}")).json()["closing_date"]
+            still_old = (await seeker.get(f"/api/v1/jobs/{test_slug}")).json()["closing_date"]
             assert still_old == initial_deadline.isoformat()
 
             # Seeker cannot approve admin confirmation.
@@ -149,7 +150,7 @@ async def test_admin_rbac_lifecycle_and_two_step_confirmation() -> None:
             assert app_res.status_code == 200
             assert app_res.json()["status"] == "executed"
 
-            updated = (await anon.get(f"/api/v1/jobs/{test_slug}")).json()["closing_date"]
+            updated = (await seeker.get(f"/api/v1/jobs/{test_slug}")).json()["closing_date"]
             assert updated == new_deadline.isoformat()
 
             logs = (await admin.get("/api/v1/admin/audit-logs")).json()

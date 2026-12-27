@@ -61,9 +61,11 @@ async def test_public_jobs_api_filters_against_postgres() -> None:
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Published-only invariant: pending seeded job must NOT appear publicly.
+        # 1. Job detail endpoint requires login (guest receives 401).
         pending_res = await client.get("/api/v1/jobs/qa-automation-engineer-playwright-pending")
-        assert pending_res.status_code == 404
+        assert pending_res.status_code == 401
+        pub_detail_guest = await client.get("/api/v1/jobs/junior-java-developer-fresher-hyderabad")
+        assert pub_detail_guest.status_code == 401
 
         # 2. "Find Java developer jobs for freshers"
         java_res = await client.get("/api/v1/jobs", params={"q": "Java", "freshers_only": "true"})

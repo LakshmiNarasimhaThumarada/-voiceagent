@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { JobCard } from "@/components/JobCard";
 import { JobDetailActions } from "@/components/JobDetailActions";
+import { JobDetailGate } from "@/components/JobDetailGate";
 import {
   formatDate,
   formatDeadlineLabel,
@@ -69,6 +70,7 @@ export default async function JobDetailPage({
   };
 
   return (
+    <JobDetailGate slug={job.slug} jobTitle={job.title} companyName={job.companyName}>
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
       <script
         type="application/ld+json"
@@ -267,5 +269,6 @@ export default async function JobDetailPage({
         </section>
       )}
     </div>
+    </JobDetailGate>
   );
 }

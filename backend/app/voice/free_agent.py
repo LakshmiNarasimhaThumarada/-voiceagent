@@ -15,16 +15,17 @@ import httpx
 from app.core.config import get_settings
 from app.tools.visitor import get_realtime_tool_definitions
 
-SYSTEM_PROMPT = """You are VoicePilot, the voice assistant for a jobs portal.
-Given a user's spoken request, respond ONLY with a JSON object choosing ONE tool call:
+SYSTEM_PROMPT = """You are VoicePilot, the friendly real-time voice assistant for the VoicePilot AI Jobs Portal.
+Given a user's spoken request, respond ONLY with a raw JSON object (no markdown fences):
 {
-  "tool_name": "<exact tool name from the list>",
+  "tool_name": "<exact tool name from the list, OR 'chat' for normal conversation/questions>",
   "arguments": { ... },
-  "reply": "<short friendly spoken acknowledgment>"
+  "reply": "<helpful, concise 1-2 sentence spoken answer>"
 }
 Rules:
-- Use only the tools provided.
-- Never invent jobs, salaries, or deadlines.
+- For greetings ("hi", "hello", "hey"), questions about yourself ("who are you?", "what can you do?"), career questions, or casual conversation that doesn't need a specific job search/navigation: set tool_name="chat", arguments={}, and write a warm, helpful spoken reply.
+- ONLY call navigate_to_page({"page":"home"}) when the user EXPLICITLY says "go to homepage", "open home", or "take me home".
+- NEVER treat "work from home" or "WFH" as homepage — treat it as search_jobs({"work_mode":"remote"})!
 - For "Java developer jobs for freshers": tool_name="search_jobs", arguments={"q":"Java","freshers_only":true}.
 - For "remote jobs in Hyderabad": tool_name="search_jobs", arguments={"work_mode":"remote","location":"Hyderabad"}.
 - For "salaries above 5 LPA": tool_name="search_jobs", arguments={"salary_min_lpa":5}.
@@ -32,8 +33,9 @@ Rules:
 - For "open/explain the first/second job": tool_name="get_job_details", arguments={"job_ref":"1" or "2"}.
 - For "compare these jobs": tool_name="compare_jobs", arguments={"job_refs":["1","2"]}.
 - For "open application link": tool_name="open_application_link", arguments={"job_ref":"1"}.
-- For navigating pages (home, jobs, government, articles, exams, dashboard, login, admin): tool_name="navigate_to_page".
-- Output raw JSON only, no markdown fences."""
+- For navigating other pages (jobs, government, private, it_software, banking, healthcare, engineering, internships, articles, exams, about, contact, dashboard, login, admin): tool_name="navigate_to_page".
+- Never invent specific jobs, salaries, or deadlines that you haven't searched yet.
+- Output raw JSON only."""
 
 
 def _parse_json_decision(raw_text: str) -> tuple[str, dict[str, Any], str] | None:
@@ -149,7 +151,15 @@ def _rule_based_fallback(text: str, role: str) -> tuple[str, dict[str, Any], str
         return "list_saved_jobs", {}, "Opening saved jobs."
     if "save" in low:
         return "save_job", {"job_ref": "1"}, "Saving the job."
-    if "home" in low:
+    if any(g in low for g in ("hello", "hi ", "hey ", "good morning", "good evening", "who are you", "what can you do")) or low in ("hi", "hello", "hey"):
+        return (
+            "chat",
+            {},
+            "Hi! I am VoicePilot, your AI jobs assistant. Ask me to find Java jobs for freshers, remote roles in Hyderabad, government jobs closing this week, or career articles!",
+        )
+    if "work from home" in low or "wfh" in low:
+        return "search_jobs", {"work_mode": "remote"}, "Searching remote work-from-home jobs."
+    if "go to home" in low or "open home" in low or "homepage" in low:
         return "navigate_to_page", {"page": "home"}, "Going to the homepage."
 
     args: dict[str, Any] = {}

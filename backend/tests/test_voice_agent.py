@@ -96,14 +96,15 @@ async def test_voice_session_isolation_tools_and_fencing() -> None:
             assert "ui.set_filters" in cmd_types
             assert "ui.render_jobs" in cmd_types
 
-            # 6. Follow-up by ordinal ("1") opens job detail cleanly.
+            # 6. Guest asking for job details by ordinal ("1") is redirected to /login.
             detail_res = await visitor_a.post(
                 f"/api/v1/voice/sessions/{sid_a}/tools/get_job_details",
                 json={"arguments": {"job_ref": "1"}, "generation_id": 0},
             )
             assert detail_res.status_code == 200
             assert detail_res.json()["status"] == "completed"
-            assert any(c["type"] == "ui.open_job" for c in detail_res.json()["ui_commands"])
+            assert detail_res.json()["data"]["auth_required"] is True
+            assert any(c["type"] == "ui.navigate" for c in detail_res.json()["ui_commands"])
 
             # 7. Guest attempting save_job is politely redirected to /login.
             save_res = await visitor_a.post(

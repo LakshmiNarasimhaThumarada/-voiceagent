@@ -55,11 +55,6 @@ export function SiteFooter() {
                   Job Seeker Dashboard
                 </Link>
               </li>
-              <li>
-                <Link href="/admin" className="transition hover:text-indigo-600">
-                  Admin Console
-                </Link>
-              </li>
             </ul>
           </div>
 

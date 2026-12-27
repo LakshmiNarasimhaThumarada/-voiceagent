@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 
 const NAV_LINKS = [
   { href: "/jobs", label: "Latest Jobs" },
@@ -14,7 +16,34 @@ const NAV_LINKS = [
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [userName, setUserName] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { full_name?: string } | null) => {
+        if (active) setUserName(data?.full_name ?? null);
+      })
+      .catch(() => {
+        if (active) setUserName(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pathname]);
+
+  async function handleLogout() {
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+    }).catch(() => undefined);
+    setUserName(null);
+    router.push("/");
+    router.refresh();
+  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
@@ -73,18 +102,27 @@ export function SiteHeader() {
           >
             Dashboard
           </Link>
-          <Link
-            href="/admin"
-            className="focus-ring rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-          >
-            Admin
-          </Link>
-          <Link
-            href="/login"
-            className="focus-ring rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
-          >
-            Sign in
-          </Link>
+          {userName ? (
+            <>
+              <span className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">
+                {userName}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="focus-ring rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                Sign out
+              </button>
+            </>
+          ) : (
+            <Link
+              href="/login"
+              className="focus-ring rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+            >
+              Sign in
+            </Link>
+          )}
         </div>
 
         <button
@@ -122,9 +160,12 @@ export function SiteHeader() {
               { href: "/jobs/engineering", label: "Engineering Jobs" },
               { href: "/jobs/internships", label: "Internships" },
               { href: "/dashboard", label: "Seeker Dashboard" },
-              { href: "/admin", label: "Admin Dashboard" },
-              { href: "/login", label: "Sign in" },
-              { href: "/register", label: "Create account" },
+              ...(userName
+                ? []
+                : [
+                    { href: "/login", label: "Sign in" },
+                    { href: "/register", label: "Create account" },
+                  ]),
             ].map((item) => (
               <Link
                 key={item.href}
@@ -135,6 +176,18 @@ export function SiteHeader() {
                 {item.label}
               </Link>
             ))}
+            {userName && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void handleLogout();
+                }}
+                className="rounded-lg px-3 py-2 text-left text-sm font-semibold text-rose-600 hover:bg-rose-50"
+              >
+                Sign out ({userName})
+              </button>
+            )}
           </nav>
         </div>
       )}

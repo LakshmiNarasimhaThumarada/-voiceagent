@@ -412,6 +412,19 @@ async def execute_visitor_tool(
                 "data": {},
                 "ui_commands": [],
             }
+        if user is None:
+            login_route = f"/login?next=/jobs/{slug}"
+            msg = "Please sign in to view the full job details, eligibility, and application link."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"auth_required": True, "slug": slug},
+                "ui_commands": [
+                    cmd("ui.toast", {"level": "info", "message": "Sign in required for job details."}),
+                    cmd("ui.navigate", {"route": login_route}),
+                ],
+            }
         detail = await get_published_job_by_slug(db, slug)
         assert detail is not None
         section = arguments.get("section")
@@ -479,6 +492,15 @@ async def execute_visitor_tool(
                 "data": {},
                 "ui_commands": [],
             }
+        if user is None:
+            msg = "Please sign in to view job details and personalized match notes."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"auth_required": True, "slug": slug},
+                "ui_commands": [cmd("ui.navigate", {"route": f"/login?next=/jobs/{slug}"})],
+            }
         detail = await get_published_job_by_slug(db, slug)
         assert detail is not None
         notes: list[str] = []
@@ -526,6 +548,15 @@ async def execute_visitor_tool(
                 "result_summary": "Job not found.",
                 "data": {},
                 "ui_commands": [],
+            }
+        if user is None:
+            msg = "Please sign in to access the official application link."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"auth_required": True, "slug": slug},
+                "ui_commands": [cmd("ui.navigate", {"route": f"/login?next=/jobs/{slug}"})],
             }
         detail = await get_published_job_by_slug(db, slug)
         assert detail is not None

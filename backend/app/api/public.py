@@ -4,8 +4,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.deps import get_current_user
 from app.core.redis import get_redis_client
-from app.db.models import ContactMessage
+from app.db.models import ContactMessage, User
 from app.db.session import get_db
 from app.schemas.public import (
     ArticleDetailOut,
@@ -90,8 +91,16 @@ async def compare_jobs(
     return await compare_published_jobs(db, parsed_ids)
 
 
-@router.get("/jobs/{slug}", response_model=JobDetailOut, summary="Get published job details")
-async def get_job(slug: str, db: AsyncSession = Depends(get_db)) -> JobDetailOut:
+@router.get(
+    "/jobs/{slug}",
+    response_model=JobDetailOut,
+    summary="Get published job details (login required)",
+)
+async def get_job(
+    slug: str,
+    _user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobDetailOut:
     job = await get_published_job_by_slug(db, slug)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")

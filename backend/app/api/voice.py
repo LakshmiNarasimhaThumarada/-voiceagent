@@ -269,7 +269,7 @@ async def handle_utterance(
     task_id = uuid4()
 
     text = payload.text.strip()
-    tool_name, args, _reply_hint, provider = await route_utterance(text, session.role_snapshot)
+    tool_name, args, reply_hint, provider = await route_utterance(text, session.role_snapshot)
 
     db.add(
         VoiceMessage(
@@ -281,6 +281,37 @@ async def handle_utterance(
         )
     )
     await db.commit()
+
+    # Handle pure conversational replies (greetings, general questions) directly without forcing a page jump!
+    if tool_name == "chat":
+        spoken = reply_hint or (
+            "I am VoicePilot! Ask me to search verified jobs, filter by salary or location, "
+            "compare roles, or open career articles."
+        )
+        db.add(
+            VoiceMessage(
+                session_id=session.id,
+                turn_id=turn_id,
+                speaker="assistant",
+                content=spoken,
+                tool_meta={"tool_name": "chat", "provider": provider},
+                generation_id=gen_id,
+            )
+        )
+        session.last_active_at = datetime.now(UTC)
+        await db.commit()
+        return UtteranceOut(
+            status="completed",
+            tool_name="chat",
+            generation_id=gen_id,
+            active_generation_id=active_gen,
+            spoken_hint=spoken,
+            result_summary=spoken,
+            data={},
+            ui_commands=[],
+            transcript=text,
+            provider=provider,
+        )
 
     graph = build_visitor_tool_graph(db=db, session=session, user=user)
     final_state = await graph.ainvoke(

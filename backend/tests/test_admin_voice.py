@@ -143,7 +143,7 @@ async def test_admin_voice_rbac_and_two_step_voice_confirmation() -> None:
             conf_id = prop.json()["data"]["confirmation_id"]
             assert any(c["type"] == "ui.request_confirmation" for c in prop.json()["ui_commands"])
 
-            before_check = (await guest.get(f"/api/v1/jobs/{target_slug}")).json()["closing_date"]
+            before_check = (await admin.get(f"/api/v1/jobs/{target_slug}")).json()["closing_date"]
             assert before_check == (original_deadline.isoformat() if original_deadline else None)
 
             # Explicit confirmation commits atomically + logs voice_confirmed.
@@ -152,7 +152,7 @@ async def test_admin_voice_rbac_and_two_step_voice_confirmation() -> None:
                 json={"arguments": {"confirmation_id": conf_id, "confirmed": True}, "generation_id": 0},
             )
             assert conf_res.json()["status"] == "completed"
-            after_check = (await guest.get(f"/api/v1/jobs/{target_slug}")).json()["closing_date"]
+            after_check = (await admin.get(f"/api/v1/jobs/{target_slug}")).json()["closing_date"]
             assert after_check == proposed_date
     finally:
         async with AsyncSessionLocal() as db:
