@@ -67,15 +67,8 @@ async def test_admin_voice_rbac_and_two_step_voice_confirmation() -> None:
             AsyncClient(transport=transport, base_url="http://test") as seeker,
             AsyncClient(transport=transport, base_url="http://test") as admin,
         ):
-            # Guest blocked from admin voice tool.
-            g_sess = (await guest.post("/api/v1/voice/sessions")).json()["session_id"]
-            session_ids.append(UUID(g_sess))
-            g_call = await guest.post(
-                f"/api/v1/voice/sessions/{g_sess}/tools/admin_list_pending_jobs",
-                json={"arguments": {}, "generation_id": 0},
-            )
-            assert g_call.status_code == 200
-            assert g_call.json()["status"] == "forbidden"
+            # Guest is blocked (401) from creating voice sessions altogether.
+            assert (await guest.post("/api/v1/voice/sessions")).status_code == 401
 
             # Seeker blocked from admin voice mutation proposal.
             await seeker.post(

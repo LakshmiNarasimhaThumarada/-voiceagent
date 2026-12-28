@@ -33,7 +33,9 @@ Rules:
 - For "open/explain the first/second job": tool_name="get_job_details", arguments={"job_ref":"1" or "2"}.
 - For "compare these jobs": tool_name="compare_jobs", arguments={"job_refs":["1","2"]}.
 - For "open application link": tool_name="open_application_link", arguments={"job_ref":"1"}.
-- For navigating other pages (jobs, government, private, it_software, banking, healthcare, engineering, internships, articles, exams, about, contact, dashboard, login, admin): tool_name="navigate_to_page".
+- For "open government job section" / "go to government jobs": tool_name="navigate_to_page", arguments={"page":"government"}.
+- For "open private / IT & software / banking / healthcare / engineering / internship section": tool_name="navigate_to_page" with matching page ("private", "it_software", "banking", "healthcare", "engineering", "internships").
+- For navigating other pages (jobs, articles, exams, about, contact, privacy_policy, terms, dashboard, profile, saved_jobs, login): tool_name="navigate_to_page".
 - Never invent specific jobs, salaries, or deadlines that you haven't searched yet.
 - Output raw JSON only."""
 
@@ -65,11 +67,19 @@ def _tool_summary_text(role: str) -> str:
     return "\n".join(f"- {d['name']}: {d['description']}" for d in defs)
 
 
-async def _call_groq(text: str, role: str) -> tuple[str, dict[str, Any], str] | None:
+async def _call_groq(
+    text: str, role: str, user_name: str | None = None
+) -> tuple[str, dict[str, Any], str] | None:
     settings = get_settings()
     if not settings.groq_api_key:
         return None
-    prompt = f"{SYSTEM_PROMPT}\n\nAvailable tools:\n{_tool_summary_text(role)}"
+    first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
+    user_ctx = (
+        f"\n\nLogged-in user's name: {first_name}. Address them warmly by name ({first_name}) in your spoken reply."
+        if first_name
+        else ""
+    )
+    prompt = f"{SYSTEM_PROMPT}{user_ctx}\n\nAvailable tools:\n{_tool_summary_text(role)}"
     async with httpx.AsyncClient(timeout=12.0) as client:
         resp = await client.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -92,11 +102,19 @@ async def _call_groq(text: str, role: str) -> tuple[str, dict[str, Any], str] | 
     return _parse_json_decision(str(content))
 
 
-async def _call_gemini(text: str, role: str) -> tuple[str, dict[str, Any], str] | None:
+async def _call_gemini(
+    text: str, role: str, user_name: str | None = None
+) -> tuple[str, dict[str, Any], str] | None:
     settings = get_settings()
     if not settings.gemini_api_key:
         return None
-    prompt = f"{SYSTEM_PROMPT}\n\nAvailable tools:\n{_tool_summary_text(role)}\n\nUser request: {text}"
+    first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
+    user_ctx = (
+        f"\n\nLogged-in user's name: {first_name}. Address them warmly by name ({first_name}) in your spoken reply."
+        if first_name
+        else ""
+    )
+    prompt = f"{SYSTEM_PROMPT}{user_ctx}\n\nAvailable tools:\n{_tool_summary_text(role)}\n\nUser request: {text}"
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{settings.gemini_model}:generateContent"
@@ -123,8 +141,12 @@ async def _call_gemini(text: str, role: str) -> tuple[str, dict[str, Any], str] 
     return _parse_json_decision(raw_text)
 
 
-def _rule_based_fallback(text: str, role: str) -> tuple[str, dict[str, Any], str]:
+def _rule_based_fallback(
+    text: str, role: str, user_name: str | None = None
+) -> tuple[str, dict[str, Any], str]:
     low = text.lower().strip()
+    first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
+    hi_prefix = f"Hi {first_name}!" if first_name else "Hi!"
 
     if role == "admin":
         if "pending" in low:
@@ -155,12 +177,37 @@ def _rule_based_fallback(text: str, role: str) -> tuple[str, dict[str, Any], str
         return (
             "chat",
             {},
-            "Hi! I am VoicePilot, your AI jobs assistant. Ask me to find Java jobs for freshers, remote roles in Hyderabad, government jobs closing this week, or career articles!",
+            f"{hi_prefix} I am VoicePilot, your AI jobs assistant. Ask me to find Java jobs for freshers, remote roles in Hyderabad, government jobs closing this week, or career articles!",
         )
     if "work from home" in low or "wfh" in low:
         return "search_jobs", {"work_mode": "remote"}, "Searching remote work-from-home jobs."
     if "go to home" in low or "open home" in low or "homepage" in low:
         return "navigate_to_page", {"page": "home"}, "Going to the homepage."
+
+    # Explicit "open / go to <section>" navigation shortcuts
+    if any(verb in low for verb in ("open ", "go to ", "show ", "take me to ")) and (
+        "section" in low or "page" in low or "tab" in low or "category" in low
+    ):
+        section_map = [
+            (("government", "govt", "govenment"), "government", "Opening the Government Jobs section."),
+            (("private",), "private", "Opening the Private Jobs section."),
+            (("it ", "software", "it&"), "it_software", "Opening the IT and Software Jobs section."),
+            (("banking", "bank"), "banking", "Opening the Banking Jobs section."),
+            (("healthcare", "health", "medical", "nursing"), "healthcare", "Opening the Healthcare Jobs section."),
+            (("engineering", "engineer"), "engineering", "Opening the Engineering Jobs section."),
+            (("internship", "intern"), "internships", "Opening the Internships section."),
+            (("article", "blog", "guide"), "articles", "Opening the Career Articles section."),
+            (("exam",), "exams", "Opening the Exam Notifications section."),
+            (("about",), "about", "Opening About Us."),
+            (("contact",), "contact", "Opening Contact Us."),
+            (("privacy",), "privacy_policy", "Opening Privacy Policy."),
+            (("terms",), "terms", "Opening Terms and Conditions."),
+            (("dashboard", "profile"), "dashboard", "Opening your dashboard."),
+            (("saved",), "saved_jobs", "Opening your saved jobs."),
+        ]
+        for keywords, page_key, msg in section_map:
+            if any(kw in low for kw in keywords):
+                return "navigate_to_page", {"page": page_key}, msg
 
     args: dict[str, Any] = {}
     if "government" in low or "govt" in low:
@@ -229,13 +276,18 @@ async def transcribe_audio_with_groq(
         )
     clean_name = f"speech.{clean_ext}"
 
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            data={"model": "whisper-large-v3-turbo", "language": "en"},
-            files={"file": (clean_name, audio_bytes, clean_mime)},
-        )
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                data={"model": "whisper-large-v3-turbo", "language": "en"},
+                files={"file": (clean_name, audio_bytes, clean_mime)},
+            )
+    except httpx.HTTPError as exc:
+        msg = f"Groq Whisper network/DNS error: {exc}"
+        print(msg, flush=True)
+        raise RuntimeError(msg) from exc
     if resp.status_code >= 400:
         msg = (
             f"Groq Whisper failed ({resp.status_code}, bytes={len(audio_bytes)}, "
@@ -260,35 +312,40 @@ async def transcribe_audio_with_gemini(
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{settings.gemini_model}:generateContent"
     )
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "x-goog-api-key": settings.gemini_api_key,
-                "Content-Type": "application/json",
-            },
-            json={
-                "contents": [
-                    {
-                        "parts": [
-                            {
-                                "text": (
-                                    "Transcribe the spoken English words from this audio clip. "
-                                    "Return ONLY the exact transcript text, nothing else."
-                                )
-                            },
-                            {
-                                "inline_data": {
-                                    "mime_type": clean_mime,
-                                    "data": b64_audio,
-                                }
-                            },
-                        ]
-                    }
-                ],
-                "generationConfig": {"temperature": 0},
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                url,
+                headers={
+                    "x-goog-api-key": settings.gemini_api_key,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "contents": [
+                        {
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Transcribe the spoken English words from this audio clip. "
+                                        "Return ONLY the exact transcript text, nothing else."
+                                    )
+                                },
+                                {
+                                    "inline_data": {
+                                        "mime_type": clean_mime,
+                                        "data": b64_audio,
+                                    }
+                                },
+                            ]
+                        }
+                    ],
+                    "generationConfig": {"temperature": 0},
+                },
+            )
+    except httpx.HTTPError as exc:
+        msg = f"Gemini audio network/DNS error: {exc}"
+        print(msg, flush=True)
+        raise RuntimeError(msg) from exc
     if resp.status_code >= 400:
         msg = f"Gemini audio failed ({resp.status_code}): {resp.text[:250]}"
         print(msg, flush=True)
@@ -300,15 +357,17 @@ async def transcribe_audio_with_gemini(
     return "".join(str(p.get("text", "")) for p in parts).strip()
 
 
-async def route_utterance(text: str, role: str) -> tuple[str, dict[str, Any], str, str]:
+async def route_utterance(
+    text: str, role: str, user_name: str | None = None
+) -> tuple[str, dict[str, Any], str, str]:
     """Returns (tool_name, arguments, reply_hint, provider_used)."""
     for provider, fn in (("groq", _call_groq), ("gemini", _call_gemini)):
         try:
-            decision = await fn(text, role)
+            decision = await fn(text, role, user_name=user_name)
             if decision is not None:
                 return decision[0], decision[1], decision[2], provider
         except Exception:
             continue
 
-    tool_name, args, reply = _rule_based_fallback(text, role)
+    tool_name, args, reply = _rule_based_fallback(text, role, user_name=user_name)
     return tool_name, args, reply, "fallback"

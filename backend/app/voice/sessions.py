@@ -140,10 +140,17 @@ async def load_owned_session(
     return session
 
 
-def build_realtime_session_config(role: str) -> dict[str, Any]:
+def build_realtime_session_config(role: str, user_name: str | None = None) -> dict[str, Any]:
     settings = get_settings()
+    first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
+    name_clause = (
+        f" The logged-in user's name is {first_name}. Greet them warmly by name and address them naturally as {first_name}."
+        if first_name
+        else ""
+    )
     instructions = (
-        "You are VoicePilot, the voice assistant for the VoicePilot AI Jobs Portal. "
+        "You are VoicePilot, the voice assistant for the VoicePilot AI Jobs Portal."
+        f"{name_clause} "
         "Help visitors search, filter, compare, and inspect verified job listings, career articles, "
         "and exam guides using the provided tools. Never invent salaries or deadlines. "
         "Keep spoken responses concise, clear, and easy to interrupt. "
@@ -167,7 +174,9 @@ def build_realtime_session_config(role: str) -> dict[str, Any]:
     }
 
 
-async def mint_realtime_client_secret(role: str) -> tuple[str, str | None]:
+async def mint_realtime_client_secret(
+    role: str, user_name: str | None = None
+) -> tuple[str, str | None]:
     settings = get_settings()
     if not settings.openai_api_key:
         raise HTTPException(
@@ -178,7 +187,7 @@ async def mint_realtime_client_secret(role: str) -> tuple[str, str | None]:
             ),
         )
 
-    session_cfg = build_realtime_session_config(role)
+    session_cfg = build_realtime_session_config(role, user_name=user_name)
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             OPENAI_CLIENT_SECRETS_URL,

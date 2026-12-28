@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.visitor_graph import build_visitor_tool_graph
-from app.auth.deps import get_current_user_optional
+from app.auth.deps import get_current_user_optional, require_seeker_or_admin
 from app.core.config import get_settings
 from app.core.redis import get_redis_client
 from app.db.models import User, VoiceMessage, VoiceSession
@@ -49,13 +49,28 @@ router = APIRouter(prefix="/voice", tags=["voice"])
 
 
 @router.get("/intro", response_model=VoiceIntroOut, summary="Cached <=60s welcome intro")
-async def get_voice_intro() -> VoiceIntroOut:
+async def get_voice_intro(
+    user: User | None = Depends(get_current_user_optional),
+) -> VoiceIntroOut:
     settings = get_settings()
+    if user is None:
+        return VoiceIntroOut(
+            site_name=settings.app_name,
+            transcript="Please sign in or create a free account to talk with VoicePilot.",
+            duration_seconds=5,
+            audio_url=None,
+            max_duration_seconds=60,
+        )
+    first_name = user.full_name.strip().split(" ")[0]
     return VoiceIntroOut(
         site_name=settings.app_name,
-        transcript=WELCOME_TRANSCRIPT,
-        duration_seconds=22,
-        audio_url=None,  # Pre-recorded MP3 asset can be dropped in later without changing contract.
+        transcript=(
+            f"Hi {first_name}! Welcome back to VoicePilot AI Jobs Portal. "
+            "Ask me to search verified jobs, filter by salary or location, compare roles, "
+            "or explain eligibility."
+        ),
+        duration_seconds=12,
+        audio_url=None,
         max_duration_seconds=60,
     )
 
@@ -64,19 +79,24 @@ async def get_voice_intro() -> VoiceIntroOut:
     "/sessions",
     response_model=VoiceSessionCreateOut,
     status_code=status.HTTP_201_CREATED,
-    summary="Create isolated voice session",
+    summary="Create isolated voice session (login required)",
 )
 async def create_voice_session(
     response: Response,
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(require_seeker_or_admin),
     db: AsyncSession = Depends(get_db),
 ) -> VoiceSessionCreateOut:
-    role = user.role if user is not None else "guest"
+    role = user.role
+    first_name = user.full_name.strip().split(" ")[0]
+    welcome = (
+        f"Hi {first_name}! Welcome to VoicePilot. "
+        "What jobs can I help you find today?"
+    )
     session = VoiceSession(
-        user_id=user.id if user is not None else None,
+        user_id=user.id,
         role_snapshot=role,
         current_generation_id=0,
-        ui_state_snapshot={},
+        ui_state_snapshot={"user_name": user.full_name},
         status="active",
     )
     db.add(session)
@@ -88,12 +108,12 @@ async def create_voice_session(
     except Exception:
         pass
 
-    if user is None:
-        set_guest_session_cookie(response, session.id)
-
+    _ = response
     return VoiceSessionCreateOut(
         session_id=session.id,
         role=session.role_snapshot,
+        user_name=user.full_name,
+        welcome_message=welcome,
         current_generation_id=session.current_generation_id,
         status=session.status,
         created_at=session.created_at,
@@ -172,7 +192,10 @@ async def create_realtime_token(
     except Exception:
         pass
 
-    secret, expires_at = await mint_realtime_client_secret(session.role_snapshot)
+    secret, expires_at = await mint_realtime_client_secret(
+        session.role_snapshot,
+        user_name=user.full_name if user is not None else None,
+    )
     active_gen = await get_active_generation_id(session.id, session.current_generation_id)
     return RealtimeTokenOut(
         client_secret=secret,
@@ -259,7 +282,7 @@ async def handle_utterance(
     session_id: UUID,
     payload: UtteranceIn,
     request: Request,
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(require_seeker_or_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UtteranceOut:
     session = await load_owned_session(db, session_id=session_id, user=user, request=request)
@@ -269,7 +292,9 @@ async def handle_utterance(
     task_id = uuid4()
 
     text = payload.text.strip()
-    tool_name, args, reply_hint, provider = await route_utterance(text, session.role_snapshot)
+    tool_name, args, reply_hint, provider = await route_utterance(
+        text, session.role_snapshot, user_name=user.full_name
+    )
 
     db.add(
         VoiceMessage(
@@ -371,7 +396,7 @@ async def handle_audio_utterance(
     request: Request,
     file: UploadFile = File(...),
     generation_id: int | None = Form(default=None),
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(require_seeker_or_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UtteranceOut:
     audio_bytes = await file.read()
@@ -427,7 +452,10 @@ class TtsRequestIn(BaseModel):
 
 
 @router.post("/tts", summary="Synthesize natural neural AI speech (MP3) using edge-tts")
-async def synthesize_speech(payload: TtsRequestIn) -> StreamingResponse:
+async def synthesize_speech(
+    payload: TtsRequestIn,
+    _user: User = Depends(require_seeker_or_admin),
+) -> StreamingResponse:
     import edge_tts
 
     cleaned_text = payload.text.strip()

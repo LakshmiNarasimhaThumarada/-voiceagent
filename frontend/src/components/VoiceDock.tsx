@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -67,6 +68,9 @@ export function VoiceDock() {
   const pathname = usePathname();
 
   const [open, setOpen] = useState(false);
+  const [authState, setAuthState] = useState<"checking" | "guest" | "authenticated">("checking");
+  const [userName, setUserName] = useState<string | null>(null);
+  const [greetedUser, setGreetedUser] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionRole, setSessionRole] = useState<string>("guest");
   const [liveActive, setLiveActive] = useState(false);
@@ -109,6 +113,52 @@ export function VoiceDock() {
     },
     [router]
   );
+
+  // Re-check login state whenever route changes or dock opens.
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((user: { full_name?: string; role?: string } | null) => {
+        if (!active) return;
+        if (user?.full_name) {
+          setAuthState("authenticated");
+          setUserName(user.full_name);
+          if (user.role) setSessionRole(user.role);
+        } else {
+          setAuthState("guest");
+          setUserName(null);
+          setSessionId(null);
+          setSessionRole("guest");
+          setGreetedUser(null);
+          setChatLog([]);
+          setLastSummary(null);
+          setReplyAudioUrl(null);
+          wsRef.current?.close();
+          wsRef.current = null;
+        }
+      })
+      .catch(() => {
+        if (active) setAuthState("guest");
+      });
+    return () => {
+      active = false;
+    };
+  }, [pathname, open]);
+
+  // Greet the logged-in user by name out loud the first time they open VoiceDock!
+  useEffect(() => {
+    if (open && authState === "authenticated" && userName && greetedUser !== userName) {
+      const firstName = userName.trim().split(" ")[0];
+      const greeting = `Hi ${firstName}! Welcome to VoicePilot. What jobs can I help you find today?`;
+      setGreetedUser(userName);
+      setLastSummary(greeting);
+      setChatLog([{ role: "assistant", text: greeting }]);
+      if (voiceReplyEnabled) {
+        speakBrowserText(greeting, setStatusMessage, setReplyAudioUrl);
+      }
+    }
+  }, [open, authState, userName, greetedUser, voiceReplyEnabled]);
 
   // Sync manual clicks/navigation back to backend voice session context.
   useEffect(() => {
@@ -318,7 +368,11 @@ export function VoiceDock() {
                 VoicePilot Assistant
               </p>
               <h2 className="text-sm font-bold text-slate-900">
-                {liveActive ? "Live WebRTC Active" : "Voice & LangGraph Control"}
+                {authState !== "authenticated"
+                  ? "Sign In Required"
+                  : liveActive
+                    ? `Live WebRTC · ${userName?.split(" ")[0] ?? "You"}`
+                    : `Hi ${userName?.split(" ")[0] ?? "there"}!`}
               </h2>
             </div>
             <button
@@ -340,6 +394,40 @@ export function VoiceDock() {
             </button>
           </div>
 
+          {authState !== "authenticated" ? (
+            <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/70 p-4 text-center">
+              <p className="text-xs font-semibold text-indigo-950">
+                {authState === "checking"
+                  ? "Checking your login status..."
+                  : "Please sign in first to talk with VoicePilot."}
+              </p>
+              {authState === "guest" && (
+                <>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
+                    Once you sign in, VoicePilot will greet you by name and help you search,
+                    compare, and open job details.
+                  </p>
+                  <div className="mt-4 flex flex-col gap-2">
+                    <Link
+                      href={`/login?next=${encodeURIComponent(pathname || "/")}`}
+                      onClick={() => setOpen(false)}
+                      className="focus-ring rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      Sign in
+                    </Link>
+                    <Link
+                      href={`/register?next=${encodeURIComponent(pathname || "/")}`}
+                      onClick={() => setOpen(false)}
+                      className="focus-ring rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Create Free Account
+                    </Link>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
           <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
             {statusMessage}
           </p>
@@ -583,12 +671,17 @@ export function VoiceDock() {
               </button>
             ))}
           </div>
+            </>
+          )}
         </div>
       )}
 
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          unlockAudioPlayback();
+          setOpen((prev) => !prev);
+        }}
         className={`focus-ring inline-flex items-center gap-2 rounded-full px-4 py-3 text-sm font-semibold text-white shadow-lg transition ${
           liveActive ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"
         }`}

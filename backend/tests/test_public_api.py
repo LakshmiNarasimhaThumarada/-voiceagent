@@ -1,9 +1,10 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.redis import get_redis_client
 from app.db.models import Category, Job
 from app.db.seed import seed_database
 from app.db.session import AsyncSessionLocal, engine
@@ -58,6 +59,21 @@ async def test_public_jobs_api_filters_against_postgres() -> None:
     await engine.dispose()
     async with AsyncSessionLocal() as session:
         await seed_database(session)
+        # Keep the seeded government job deadline within 7 days of today so tests never rot.
+        govt_job = await session.scalar(
+            select(Job).where(Job.slug == "assistant-administrative-officer-state-board-2026")
+        )
+        if govt_job is not None:
+            govt_job.status = "published"
+            govt_job.closing_date = date.today() + timedelta(days=3)
+            await session.commit()
+    try:
+        redis = get_redis_client()
+        keys = await redis.keys("cache:jobs:*")
+        if keys:
+            await redis.delete(*keys)
+    except Exception:
+        pass
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

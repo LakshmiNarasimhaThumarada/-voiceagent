@@ -14,6 +14,8 @@ function toWsUrl(sessionId: string): string {
 export interface VoiceSessionInfo {
   session_id: string;
   role: string;
+  user_name?: string | null;
+  welcome_message?: string | null;
   current_generation_id: number;
 }
 
@@ -201,6 +203,7 @@ export function speakBrowserText(
       onStatus?.("Generating AI voice...");
       const res = await fetch(`${API_BASE}/voice/tts`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: trimmed, voice: "en-IN-NeerjaNeural" }),
       });

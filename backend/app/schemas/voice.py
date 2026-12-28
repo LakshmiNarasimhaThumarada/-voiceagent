@@ -16,6 +16,8 @@ class VoiceIntroOut(BaseModel):
 class VoiceSessionCreateOut(BaseModel):
     session_id: UUID
     role: str
+    user_name: str | None = None
+    welcome_message: str | None = None
     current_generation_id: int
     status: str
     created_at: datetime
