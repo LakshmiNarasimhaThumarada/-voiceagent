@@ -7,7 +7,15 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ApplicationEvent, Job, SavedJob, SeekerProfile, User, VoiceSession
+from app.db.models import (
+    ApplicationEvent,
+    Job,
+    JobApplication,
+    SavedJob,
+    SeekerProfile,
+    User,
+    VoiceSession,
+)
 from app.services.public_jobs import (
     compare_published_jobs,
     get_published_job_by_slug,
@@ -51,6 +59,9 @@ VISITOR_TOOL_NAMES = {
     "compare_jobs",
     "explain_job_match",
     "open_application_link",
+    "prepare_job_application",
+    "confirm_submit_application",
+    "list_my_applications",
     "get_help_how_to_apply",
     "save_job",
     "list_saved_jobs",
@@ -154,6 +165,43 @@ def get_realtime_tool_definitions(role: str) -> list[dict[str, Any]]:
                 "properties": {"job_ref": {"type": "string"}},
                 "required": ["job_ref"],
             },
+        },
+        {
+            "type": "function",
+            "name": "prepare_job_application",
+            "description": (
+                "Prepare or update a pending in-portal job application with optional phone, "
+                "resume_url, and cover_note. Asks the user to say 'confirm apply' before submitting."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_ref": {"type": "string"},
+                    "phone": {"type": "string"},
+                    "resume_url": {"type": "string"},
+                    "cover_note": {"type": "string"},
+                },
+            },
+        },
+        {
+            "type": "function",
+            "name": "confirm_submit_application",
+            "description": (
+                "Submit the pending voice-prepared job application after the user explicitly "
+                "confirms by voice (e.g., 'yes confirm apply' or 'submit my application'). "
+                "If confirmed is false, cancels the pending application."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"confirmed": {"type": "boolean"}},
+                "required": ["confirmed"],
+            },
+        },
+        {
+            "type": "function",
+            "name": "list_my_applications",
+            "description": "Read back the signed-in user's submitted job applications and statuses.",
+            "parameters": {"type": "object", "properties": {}},
         },
         {
             "type": "function",
@@ -537,6 +585,245 @@ async def execute_visitor_tool(
             "result_summary": summary,
             "data": {"slug": slug, "match_notes": notes},
             "ui_commands": [],
+        }
+
+    if tool_name == "prepare_job_application":
+        if user is None:
+            msg = "Please sign in first to apply for this job."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"auth_required": True},
+                "ui_commands": [cmd("ui.navigate", {"route": "/login"})],
+            }
+
+        snapshot = dict(session.ui_state_snapshot or {})
+        pending = dict(snapshot.get("pending_application") or {})
+        job_ref = arguments.get("job_ref")
+
+        if job_ref:
+            slug = await _resolve_job_slug(db, session, str(job_ref))
+        else:
+            slug = pending.get("job_slug")
+
+        if not slug:
+            return {
+                "status": "error",
+                "spoken_hint": "Which job would you like to apply for? Please say the job number or search first.",
+                "result_summary": "No job specified or active.",
+                "data": {},
+                "ui_commands": [],
+            }
+
+        detail = await get_published_job_by_slug(db, slug)
+        if not detail:
+            return {
+                "status": "error",
+                "spoken_hint": "I couldn't find that published job.",
+                "result_summary": "Job not found.",
+                "data": {},
+                "ui_commands": [],
+            }
+
+        already = await db.scalar(
+            select(JobApplication).where(
+                JobApplication.user_id == user.id,
+                JobApplication.job_id == detail.id,
+            )
+        )
+        if already is not None:
+            msg = f"You have already applied for {detail.title}. Current status: {already.status}."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"already_applied": True, "status": already.status},
+                "ui_commands": [cmd("ui.navigate", {"route": f"/jobs/{slug}#apply"})],
+            }
+
+        pending["job_id"] = str(detail.id)
+        pending["job_slug"] = detail.slug
+        pending["job_title"] = detail.title
+        pending["full_name"] = user.full_name
+        pending["email"] = user.email
+        if arguments.get("phone"):
+            pending["phone"] = str(arguments["phone"]).strip()
+        if arguments.get("resume_url"):
+            r_url = str(arguments["resume_url"]).strip()
+            if r_url.startswith("https://"):
+                pending["resume_url"] = r_url
+        if arguments.get("cover_note"):
+            pending["cover_note"] = str(arguments["cover_note"]).strip()
+
+        snapshot["pending_application"] = pending
+        session.ui_state_snapshot = snapshot
+        session.last_active_at = datetime.now(UTC)
+        await db.commit()
+
+        extras = []
+        if pending.get("phone"):
+            extras.append(f"phone {pending['phone']}")
+        if pending.get("cover_note"):
+            extras.append("your cover note")
+        if pending.get("resume_url"):
+            extras.append("your resume link")
+        extra_str = f" with {', '.join(extras)}" if extras else ""
+        first_name = user.full_name.strip().split(" ")[0]
+        msg = (
+            f"Okay {first_name}, your application for {detail.title} is ready "
+            f"using {user.full_name} and {user.email}{extra_str}. "
+            "Say 'confirm apply' to submit, tell me any phone or cover note to add, "
+            "or say 'cancel application' to stop."
+        )
+        return {
+            "status": "completed",
+            "spoken_hint": msg,
+            "result_summary": msg,
+            "data": {"pending_application": pending},
+            "ui_commands": [cmd("ui.navigate", {"route": f"/jobs/{slug}#apply"})],
+        }
+
+    if tool_name == "confirm_submit_application":
+        if user is None:
+            return {
+                "status": "completed",
+                "spoken_hint": "Please sign in first.",
+                "result_summary": "Auth required.",
+                "data": {"auth_required": True},
+                "ui_commands": [cmd("ui.navigate", {"route": "/login"})],
+            }
+        snapshot = dict(session.ui_state_snapshot or {})
+        pending = snapshot.get("pending_application")
+        if not pending or not pending.get("job_id"):
+            msg = "There is no pending application right now. Say 'apply to the first job' first."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {},
+                "ui_commands": [],
+            }
+
+        if not arguments.get("confirmed"):
+            snapshot.pop("pending_application", None)
+            session.ui_state_snapshot = snapshot
+            session.last_active_at = datetime.now(UTC)
+            await db.commit()
+            msg = "Okay, I cancelled the pending application. Nothing was submitted."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"cancelled": True},
+                "ui_commands": [cmd("ui.toast", {"level": "info", "message": "Application cancelled."})],
+            }
+
+        job_id = UUID(str(pending["job_id"]))
+        existing = await db.scalar(
+            select(JobApplication).where(
+                JobApplication.user_id == user.id,
+                JobApplication.job_id == job_id,
+            )
+        )
+        if existing is not None:
+            snapshot.pop("pending_application", None)
+            session.ui_state_snapshot = snapshot
+            await db.commit()
+            msg = f"You already applied for {pending['job_title']} (status: {existing.status})."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"already_applied": True},
+                "ui_commands": [],
+            }
+
+        row = JobApplication(
+            user_id=user.id,
+            job_id=job_id,
+            full_name=str(pending["full_name"]),
+            email=str(pending["email"]).lower(),
+            phone=pending.get("phone"),
+            resume_url=pending.get("resume_url"),
+            cover_note=pending.get("cover_note"),
+            status="submitted",
+        )
+        db.add(row)
+        snapshot.pop("pending_application", None)
+        session.ui_state_snapshot = snapshot
+        session.last_active_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(row)
+
+        first_name = user.full_name.strip().split(" ")[0]
+        msg = (
+            f"Done {first_name}! Your application for {pending['job_title']} has been submitted "
+            "and saved to your account."
+        )
+        return {
+            "status": "completed",
+            "spoken_hint": msg,
+            "result_summary": msg,
+            "data": {"application_id": str(row.id), "status": row.status},
+            "ui_commands": [
+                cmd(
+                    "ui.toast",
+                    {"level": "success", "message": f"Applied to {pending['job_title']}!"},
+                ),
+                cmd("ui.navigate", {"route": "/dashboard"}),
+            ],
+        }
+
+    if tool_name == "list_my_applications":
+        if user is None:
+            return {
+                "status": "completed",
+                "spoken_hint": "Please sign in to check your applications.",
+                "result_summary": "Auth required.",
+                "data": {"auth_required": True},
+                "ui_commands": [cmd("ui.navigate", {"route": "/login"})],
+            }
+        stmt = (
+            select(JobApplication, Job)
+            .join(Job, JobApplication.job_id == Job.id)
+            .where(JobApplication.user_id == user.id)
+            .order_by(JobApplication.applied_at.desc())
+            .limit(10)
+        )
+        rows = (await db.execute(stmt)).all()
+        if not rows:
+            msg = "You haven't submitted any applications yet."
+            return {
+                "status": "completed",
+                "spoken_hint": msg,
+                "result_summary": msg,
+                "data": {"count": 0, "items": []},
+                "ui_commands": [cmd("ui.navigate", {"route": "/dashboard"})],
+            }
+        summary_parts = [f"{job.title} ({app_row.status})" for app_row, job in rows[:3]]
+        msg = (
+            f"You have {len(rows)} application{'' if len(rows) == 1 else 's'}: "
+            + ", ".join(summary_parts)
+            + "."
+        )
+        return {
+            "status": "completed",
+            "spoken_hint": msg,
+            "result_summary": msg,
+            "data": {
+                "count": len(rows),
+                "items": [
+                    {
+                        "id": str(app_row.id),
+                        "job_title": job.title,
+                        "company_name": job.company_name,
+                        "status": app_row.status,
+                    }
+                    for app_row, job in rows
+                ],
+            },
+            "ui_commands": [cmd("ui.navigate", {"route": "/dashboard"})],
         }
 
     if tool_name == "open_application_link":

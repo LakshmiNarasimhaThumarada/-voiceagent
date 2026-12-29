@@ -220,6 +220,43 @@ class ApplicationEvent(Base):
     )
 
 
+class JobApplication(Base):
+    __tablename__ = "job_applications"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(30))
+    resume_url: Mapped[str | None] = mapped_column(String(500))
+    cover_note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="submitted")
+    applied_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=utcnow,
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('submitted', 'under_review', 'shortlisted', 'rejected', 'withdrawn')",
+            name="ck_job_applications_status",
+        ),
+        Index("ix_job_applications_user_applied", "user_id", "applied_at"),
+        Index("ix_job_applications_job_status", "job_id", "status"),
+        Index("uq_job_applications_user_job", "user_id", "job_id", unique=True),
+    )
+
+
 class Article(Base):
     __tablename__ = "articles"
 

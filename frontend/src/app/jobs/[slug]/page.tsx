@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ApplyForm } from "@/components/ApplyForm";
 import { JobCard } from "@/components/JobCard";
 import { JobDetailActions } from "@/components/JobDetailActions";
 import { JobDetailGate } from "@/components/JobDetailGate";
@@ -170,6 +171,9 @@ export default async function JobDetailPage({
                 <li key={idx}>{step}</li>
               ))}
             </ol>
+
+            <ApplyForm jobSlug={job.slug} jobTitle={job.title} />
+
             <div className="mt-6 flex flex-wrap gap-3">
               <a
                 href={job.applyUrl}

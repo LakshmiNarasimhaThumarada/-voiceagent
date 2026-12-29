@@ -32,7 +32,11 @@ Rules:
 - For "government jobs closing this week": tool_name="search_jobs", arguments={"sector":"government","closing_within_days":7}.
 - For "open/explain the first/second job": tool_name="get_job_details", arguments={"job_ref":"1" or "2"}.
 - For "compare these jobs": tool_name="compare_jobs", arguments={"job_refs":["1","2"]}.
-- For "open application link": tool_name="open_application_link", arguments={"job_ref":"1"}.
+- For "apply for this job" / "apply to the first job" (or adding phone/resume/cover note to a pending application): tool_name="prepare_job_application", arguments={"job_ref":"1", "phone"?: "...", "resume_url"?: "...", "cover_note"?: "..."}.
+- For "confirm apply" / "yes submit my application" / "submit it": tool_name="confirm_submit_application", arguments={"confirmed": true}.
+- For "cancel application" / "do not submit": tool_name="confirm_submit_application", arguments={"confirmed": false}.
+- For "show my applications" / "check application status": tool_name="list_my_applications", arguments={}.
+- For "open external application link": tool_name="open_application_link", arguments={"job_ref":"1"}.
 - For "open government job section" / "go to government jobs": tool_name="navigate_to_page", arguments={"page":"government"}.
 - For "open private / IT & software / banking / healthcare / engineering / internship section": tool_name="navigate_to_page" with matching page ("private", "it_software", "banking", "healthcare", "engineering", "internships").
 - For navigating other pages (jobs, articles, exams, about, contact, privacy_policy, terms, dashboard, profile, saved_jobs, login): tool_name="navigate_to_page".
@@ -164,8 +168,30 @@ def _rule_based_fallback(
         return "read_article_or_exam", {"kind": "exam"}, "Opening exam guides."
     if "compare" in low:
         return "compare_jobs", {"job_refs": ["1", "2"]}, "Comparing the top two jobs."
-    if "apply" in low and ("link" in low or "open" in low or "page" in low):
-        return "open_application_link", {"job_ref": "1"}, "Opening the official application link."
+    if "confirm apply" in low or "submit application" in low or "submit my application" in low or low in ("yes submit", "yes confirm", "confirm"):
+        return "confirm_submit_application", {"confirmed": True}, "Submitting your confirmed application."
+    if "cancel application" in low or "cancel apply" in low:
+        return "confirm_submit_application", {"confirmed": False}, "Cancelling your pending application."
+    if "my applications" in low or "application status" in low:
+        return "list_my_applications", {}, "Checking your submitted applications."
+    if "phone" in low or "cover note" in low or "resume" in low:
+        args_upd: dict[str, Any] = {}
+        phone_m = re.search(r"(\+?\d[\d\s-]{8,14}\d)", text)
+        if phone_m:
+            args_upd["phone"] = phone_m.group(1).strip()
+        url_m = re.search(r"(https://\S+)", text)
+        if url_m:
+            args_upd["resume_url"] = url_m.group(1).strip()
+        if "cover note" in low or "note" in low:
+            note_part = re.split(r"cover note|note", text, maxsplit=1, flags=re.IGNORECASE)
+            if len(note_part) == 2 and note_part[1].strip():
+                args_upd["cover_note"] = note_part[1].lstrip(": ").strip()
+        return "prepare_job_application", args_upd, "Updating your pending application."
+    if "apply" in low:
+        ref = "2" if ("second" in low or " 2" in low) else "1"
+        if "external" in low or "link" in low:
+            return "open_application_link", {"job_ref": ref}, "Opening the official application link."
+        return "prepare_job_application", {"job_ref": ref}, f"Preparing your application for job {ref}."
     if "explain" in low or "detail" in low or "eligib" in low:
         ref = "2" if ("second" in low or " 2" in low) else "1"
         return "get_job_details", {"job_ref": ref}, f"Opening details for job {ref}."
