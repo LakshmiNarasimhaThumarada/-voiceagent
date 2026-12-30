@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 
@@ -17,30 +18,16 @@ const NAV_LINKS = [
 export function SiteHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const { user, clearAuth } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [userName, setUserName] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/auth/me`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { full_name?: string } | null) => {
-        if (active) setUserName(data?.full_name ?? null);
-      })
-      .catch(() => {
-        if (active) setUserName(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [pathname]);
+  const userName = user?.full_name ?? null;
 
   async function handleLogout() {
     await fetch(`${API_BASE}/auth/logout`, {
       method: "POST",
       credentials: "include",
     }).catch(() => undefined);
-    setUserName(null);
+    clearAuth();
     router.push("/");
     router.refresh();
   }

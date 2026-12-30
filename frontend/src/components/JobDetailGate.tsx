@@ -1,9 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+import { useAuth } from "@/components/AuthProvider";
 
 interface JobDetailGateProps {
   slug: string;
@@ -13,22 +11,8 @@ interface JobDetailGateProps {
 }
 
 export function JobDetailGate({ slug, jobTitle, companyName, children }: JobDetailGateProps) {
-  const [status, setStatus] = useState<"checking" | "authenticated" | "guest">("checking");
-
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/auth/me`, { credentials: "include" })
-      .then((res) => {
-        if (!active) return;
-        setStatus(res.ok ? "authenticated" : "guest");
-      })
-      .catch(() => {
-        if (active) setStatus("guest");
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { status: authStatus } = useAuth();
+  const status = authStatus === "loading" ? "checking" : authStatus;
 
   if (status === "checking") {
     return (

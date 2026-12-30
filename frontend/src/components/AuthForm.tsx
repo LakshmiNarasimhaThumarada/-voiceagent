@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 
@@ -18,6 +19,7 @@ function safeNextPath(raw: string | null): string {
 function AuthFormInner({ mode }: AuthFormProps) {
   const isLogin = mode === "login";
   const router = useRouter();
+  const { refreshAuth } = useAuth();
   const searchParams = useSearchParams();
   const nextPath = safeNextPath(searchParams.get("next"));
 
@@ -45,6 +47,7 @@ function AuthFormInner({ mode }: AuthFormProps) {
         setError(data.detail ?? `Authentication failed (${res.status}).`);
         return;
       }
+      await refreshAuth();
       router.push(nextPath);
       router.refresh();
     } catch {

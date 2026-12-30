@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 import {
   dispatchUICommand,
   type PendingConfirmationCard,
@@ -32,44 +33,118 @@ const SAMPLE_TOOL_COMMANDS: {
   args: Record<string, unknown>;
 }[] = [
   {
-    label: "Find Java developer jobs for freshers",
+    label: "Java freshers",
     tool: "search_jobs",
     args: { q: "Java", freshers_only: true },
   },
   {
-    label: "Remote jobs in Hyderabad",
+    label: "Remote Hyderabad",
     tool: "search_jobs",
     args: { work_mode: "remote", location: "Hyderabad" },
   },
   {
-    label: "Salaries above 5 LPA",
+    label: "Above 5 LPA",
     tool: "search_jobs",
     args: { salary_min_lpa: 5 },
   },
   {
-    label: "Government jobs closing this week",
+    label: "Govt closing soon",
     tool: "search_jobs",
     args: { sector: "government", closing_within_days: 7 },
   },
   {
-    label: "Open career articles",
+    label: "Articles",
     tool: "read_article_or_exam",
     args: { kind: "article" },
   },
   {
-    label: "Explain the 1st job from last search",
+    label: "1st job details",
     tool: "get_job_details",
     args: { job_ref: "1" },
   },
 ];
 
+function SiriOrb({
+  active,
+  speaking,
+  level,
+  size = "lg",
+}: {
+  active: boolean;
+  speaking: boolean;
+  level: number;
+  size?: "sm" | "lg";
+}) {
+  const scale = active ? 1 + Math.min(0.28, level / 220) : speaking ? 1.06 : 1;
+  const dim = size === "lg" ? "h-20 w-20" : "h-12 w-12";
+  const innerDim = size === "lg" ? "h-16 w-16" : "h-9 w-9";
+
+  return (
+    <span
+      className={`relative inline-flex ${dim} items-center justify-center transition-transform duration-100`}
+      style={{ transform: `scale(${scale})` }}
+    >
+      {/* Pulsing aura rings */}
+      {(active || speaking) && (
+        <>
+          <span className="siri-ring-pulse absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400/50 via-indigo-500/40 to-pink-500/50" />
+          <span
+            className="siri-ring-pulse absolute inset-0 rounded-full bg-gradient-to-tr from-purple-400/40 to-cyan-400/40"
+            style={{ animationDelay: "0.6s" }}
+          />
+        </>
+      )}
+
+      {/* Outer diffused glow */}
+      <span
+        className={`absolute inset-0 rounded-full blur-md transition-opacity ${
+          active || speaking ? "opacity-90" : "opacity-60"
+        } ${active ? "siri-orb-active" : "siri-orb-gradient"}`}
+      />
+
+      {/* Crisp fluid rotating orb core */}
+      <span
+        className={`relative flex ${innerDim} items-center justify-center overflow-hidden rounded-full shadow-inner ring-1 ring-white/40 ${
+          active ? "siri-orb-active" : "siri-orb-gradient"
+        }`}
+      >
+        {/* Specular glass highlight (iPhone Siri sheen) */}
+        <span className="absolute -top-2 left-1/2 h-1/2 w-4/5 -translate-x-1/2 rounded-full bg-white/40 blur-[4px]" />
+        <span className="absolute inset-2 rounded-full bg-gradient-to-br from-white/25 via-transparent to-indigo-950/30" />
+
+        {/* Inner floating wave dots when active */}
+        {active ? (
+          <span className="relative z-10 flex items-center gap-1">
+            <span
+              className="w-1 rounded-full bg-white transition-all duration-75"
+              style={{ height: `${Math.max(8, Math.round(level * 0.24) + 6)}px` }}
+            />
+            <span
+              className="w-1 rounded-full bg-white transition-all duration-75"
+              style={{ height: `${Math.max(12, Math.round(level * 0.34) + 10)}px` }}
+            />
+            <span
+              className="w-1 rounded-full bg-white transition-all duration-75"
+              style={{ height: `${Math.max(8, Math.round(level * 0.24) + 6)}px` }}
+            />
+          </span>
+        ) : (
+          <span className="relative z-10 h-2.5 w-2.5 rounded-full bg-white/90 shadow-[0_0_12px_rgba(255,255,255,0.9)]" />
+        )}
+      </span>
+    </span>
+  );
+}
+
 export function VoiceDock() {
   const router = useRouter();
   const pathname = usePathname();
+  const { user: authUser, status: globalAuthStatus } = useAuth();
 
   const [open, setOpen] = useState(false);
-  const [authState, setAuthState] = useState<"checking" | "guest" | "authenticated">("checking");
-  const [userName, setUserName] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const authState = globalAuthStatus === "loading" ? "checking" : globalAuthStatus;
+  const userName = authUser?.full_name ?? null;
   const [greetedUser, setGreetedUser] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionRole, setSessionRole] = useState<string>("guest");
@@ -78,7 +153,7 @@ export function VoiceDock() {
   const [micLevel, setMicLevel] = useState(0);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [typedCommand, setTypedCommand] = useState("");
-  const [statusMessage, setStatusMessage] = useState("Ready — click Speak (Free) or type a command.");
+  const [statusMessage, setStatusMessage] = useState("Tap the orb and ask me anything.");
   const [toast, setToast] = useState<string | null>(null);
   const [externalLink, setExternalLink] = useState<{ url: string; label: string } | null>(null);
   const [pendingConfirmation, setPendingConfirmation] =
@@ -93,6 +168,9 @@ export function VoiceDock() {
   const rtcRef = useRef<LiveVoiceConnection | null>(null);
   const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
   const timerRef = useRef<number | null>(null);
+
+  const isSpeaking = statusMessage.includes("Speaking");
+  const firstName = userName?.trim().split(" ")[0] ?? "";
 
   const handleCommand = useCallback(
     (cmd: UICommandEnvelope) => {
@@ -114,43 +192,27 @@ export function VoiceDock() {
     [router]
   );
 
-  // Re-check login state whenever route changes or dock opens.
+  // Sync local voice session state when shared AuthProvider user changes.
   useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/auth/me`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((user: { full_name?: string; role?: string } | null) => {
-        if (!active) return;
-        if (user?.full_name) {
-          setAuthState("authenticated");
-          setUserName(user.full_name);
-          if (user.role) setSessionRole(user.role);
-        } else {
-          setAuthState("guest");
-          setUserName(null);
-          setSessionId(null);
-          setSessionRole("guest");
-          setGreetedUser(null);
-          setChatLog([]);
-          setLastSummary(null);
-          setReplyAudioUrl(null);
-          wsRef.current?.close();
-          wsRef.current = null;
-        }
-      })
-      .catch(() => {
-        if (active) setAuthState("guest");
-      });
-    return () => {
-      active = false;
-    };
-  }, [pathname, open]);
+    if (authUser) {
+      setSessionRole(authUser.role);
+    } else if (globalAuthStatus === "guest") {
+      setSessionId(null);
+      setSessionRole("guest");
+      setGreetedUser(null);
+      setChatLog([]);
+      setLastSummary(null);
+      setReplyAudioUrl(null);
+      wsRef.current?.close();
+      wsRef.current = null;
+    }
+  }, [authUser, globalAuthStatus]);
 
-  // Greet the logged-in user by name out loud the first time they open VoiceDock!
+  // Greet the logged-in user by name out loud the first time they open VoiceDock.
   useEffect(() => {
     if (open && authState === "authenticated" && userName && greetedUser !== userName) {
-      const firstName = userName.trim().split(" ")[0];
-      const greeting = `Hi ${firstName}! Welcome to VoicePilot. What jobs can I help you find today?`;
+      const name = userName.trim().split(" ")[0];
+      const greeting = `Hi ${name}! Welcome to VoicePilot. What jobs can I help you find today?`;
       setGreetedUser(userName);
       setLastSummary(greeting);
       setChatLog([{ role: "assistant", text: greeting }]);
@@ -160,16 +222,10 @@ export function VoiceDock() {
     }
   }, [open, authState, userName, greetedUser, voiceReplyEnabled]);
 
-  // Sync manual clicks/navigation back to backend voice session context.
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: "ui.route_changed",
-          payload: { route: pathname },
-        })
-      );
+      ws.send(JSON.stringify({ type: "ui.route_changed", payload: { route: pathname } }));
     }
   }, [pathname]);
 
@@ -195,12 +251,10 @@ export function VoiceDock() {
 
   async function startLiveVoice() {
     try {
-      setStatusMessage("Starting isolated voice session...");
+      setStatusMessage("Connecting live WebRTC...");
       const sid = await ensureSession();
       const intro = await fetchVoiceIntro().catch(() => null);
-      if (intro) {
-        setLastSummary(intro.transcript);
-      }
+      if (intro) setLastSummary(intro.transcript);
       const conn = await connectRealtimeWebRTC({
         sessionId: sid,
         getGenerationId: () => generationRef.current,
@@ -236,6 +290,7 @@ export function VoiceDock() {
     if (!cleaned) return;
     unlockAudioPlayback();
     setChatLog((prev) => [...prev.slice(-9), { role: "user", text: cleaned }]);
+    setTypedCommand("");
     try {
       setStatusMessage("Thinking...");
       const sid = await ensureSession();
@@ -243,7 +298,7 @@ export function VoiceDock() {
       const replyText = result.spoken_hint || result.result_summary;
       setLastSummary(replyText);
       setChatLog((prev) => [...prev.slice(-9), { role: "assistant", text: replyText }]);
-      setStatusMessage(`Done via ${result.provider.toUpperCase()} → ${result.tool_name}`);
+      setStatusMessage(`${result.provider.toUpperCase()} · ${result.tool_name}`);
       result.ui_commands.forEach(handleCommand);
       if (speakReply && voiceReplyEnabled && replyText) {
         speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
@@ -271,7 +326,7 @@ export function VoiceDock() {
         setRecordSeconds(Math.floor((Date.now() - startedAt) / 1000));
       }, 250);
       setListening(true);
-      setStatusMessage("Recording... speak now, then click Stop & Send!");
+      setStatusMessage("Listening… tap the orb when done");
     } catch (err) {
       const name = err instanceof Error ? err.name : "UnknownError";
       const msg = err instanceof Error ? err.message : String(err);
@@ -292,14 +347,13 @@ export function VoiceDock() {
       setRecordSeconds(0);
 
       if (wavBlob.size < 16000) {
-        setStatusMessage("Recording too short (<0.5s) — speak for 1–2 seconds before clicking Stop & Send.");
+        setStatusMessage("Too short — hold on for 1–2 seconds before tapping to send.");
         return;
       }
       try {
-        setStatusMessage("Transcribing with Groq Whisper...");
+        setStatusMessage("Transcribing…");
         const sid = await ensureSession();
         const result = await sendVoiceAudio(sid, wavBlob, generationRef.current);
-        setTypedCommand(result.transcript);
         const replyText = result.spoken_hint || result.result_summary;
         setLastSummary(replyText);
         setChatLog((prev) => [
@@ -307,7 +361,7 @@ export function VoiceDock() {
           { role: "user", text: result.transcript },
           { role: "assistant", text: replyText },
         ]);
-        setStatusMessage(`Done via ${result.provider.toUpperCase()} → ${result.tool_name}`);
+        setStatusMessage(`${result.provider.toUpperCase()} · ${result.tool_name}`);
         result.ui_commands.forEach(handleCommand);
         if (voiceReplyEnabled && replyText) {
           speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
@@ -330,28 +384,32 @@ export function VoiceDock() {
       rtcRef.current = null;
       setLiveActive(false);
     }
-    setStatusMessage("Interrupted and stopped.");
+    setStatusMessage("Tap the orb and ask me anything.");
   }
 
   async function runSampleTool(tool: string, args: Record<string, unknown>) {
+    unlockAudioPlayback();
     try {
-      setStatusMessage(`Running ${tool} via LangGraph...`);
+      setStatusMessage("Running…");
       const sid = await ensureSession();
       const result = await executeVoiceTool(sid, tool, args, generationRef.current);
-      setLastSummary(result.spoken_hint || result.result_summary);
-      setStatusMessage(
-        result.status === "completed" ? `Completed (${tool})` : `Status: ${result.status}`
-      );
+      const replyText = result.spoken_hint || result.result_summary;
+      setLastSummary(replyText);
+      setChatLog((prev) => [...prev.slice(-9), { role: "assistant", text: replyText }]);
+      setStatusMessage(`${result.tool_name}`);
       result.ui_commands.forEach(handleCommand);
+      if (voiceReplyEnabled && replyText) {
+        speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
+      }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Tool execution failed.");
     }
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
+    <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-3 px-4">
       {toast && (
-        <div className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg">
+        <div className="rounded-full border border-white/15 bg-slate-950/90 px-4 py-1.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
           {toast}
         </div>
       )}
@@ -360,348 +418,315 @@ export function VoiceDock() {
         <div
           role="dialog"
           aria-label="VoicePilot Assistant"
-          className="w-80 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:w-96"
+          className="relative w-[92vw] max-w-md overflow-hidden rounded-[28px] border border-white/15 bg-slate-950/88 text-white shadow-[0_24px_80px_-12px_rgba(79,70,229,0.55)] backdrop-blur-2xl"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600">
-                VoicePilot Assistant
-              </p>
-              <h2 className="text-sm font-bold text-slate-900">
-                {authState !== "authenticated"
-                  ? "Sign In Required"
-                  : liveActive
-                    ? `Live WebRTC · ${userName?.split(" ")[0] ?? "You"}`
-                    : `Hi ${userName?.split(" ")[0] ?? "there"}!`}
-              </h2>
+          {/* Apple Intelligence-style glowing bottom rim */}
+          <div
+            className={`siri-edge-glow absolute inset-x-0 bottom-0 h-1 transition-opacity duration-300 ${
+              listening || isSpeaking || liveActive ? "opacity-100" : "opacity-45"
+            }`}
+          />
+
+          {/* Header bar */}
+          <div className="flex items-center justify-between px-5 pt-4">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-gradient-to-tr from-cyan-400 to-pink-500" />
+              <span className="text-xs font-semibold tracking-wide text-slate-200">
+                {authState === "authenticated" && firstName ? `Hey, ${firstName}` : "VoicePilot"}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close voice assistant panel"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <svg
-                className="h-4 w-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
+
+            <div className="flex items-center gap-2">
+              {authState === "authenticated" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceReplyEnabled((prev) => {
+                      if (prev) stopBrowserSpeech();
+                      return !prev;
+                    });
+                  }}
+                  aria-label={voiceReplyEnabled ? "Mute AI voice" : "Unmute AI voice"}
+                  className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20"
+                >
+                  {voiceReplyEnabled ? "🔊" : "🔇"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close voice assistant"
+                className="rounded-full bg-white/10 p-1.5 text-slate-300 transition hover:bg-white/20 hover:text-white"
               >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+                <svg
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  aria-hidden="true"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
           </div>
 
           {authState !== "authenticated" ? (
-            <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/70 p-4 text-center">
-              <p className="text-xs font-semibold text-indigo-950">
-                {authState === "checking"
-                  ? "Checking your login status..."
-                  : "Please sign in first to talk with VoicePilot."}
-              </p>
+            <div className="px-6 pb-7 pt-5 text-center">
+              <div className="mb-4 flex justify-center">
+                <SiriOrb active={false} speaking={false} level={0} size="lg" />
+              </div>
+              <h2 className="text-lg font-bold tracking-tight text-white">
+                {authState === "checking" ? "Checking access…" : "Sign in to talk to VoicePilot"}
+              </h2>
               {authState === "guest" && (
                 <>
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-                    Once you sign in, VoicePilot will greet you by name and help you search,
-                    compare, and open job details.
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                    Once you sign in, I&rsquo;ll greet you by name and help you search, compare,
+                    and apply for jobs hands-free.
                   </p>
-                  <div className="mt-4 flex flex-col gap-2">
+                  <div className="mt-5 flex justify-center gap-2.5">
                     <Link
                       href={`/login?next=${encodeURIComponent(pathname || "/")}`}
                       onClick={() => setOpen(false)}
-                      className="focus-ring rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                      className="rounded-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-pink-500 px-5 py-2 text-xs font-bold text-white shadow-lg transition hover:opacity-90"
                     >
                       Sign in
                     </Link>
                     <Link
                       href={`/register?next=${encodeURIComponent(pathname || "/")}`}
                       onClick={() => setOpen(false)}
-                      className="focus-ring rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className="rounded-full border border-white/20 bg-white/10 px-5 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
                     >
-                      Create Free Account
+                      Create Account
                     </Link>
                   </div>
                 </>
               )}
             </div>
           ) : (
-            <>
-          <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
-            {statusMessage}
-          </p>
-
-          {listening && (
-            <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-800">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-                  Listening live ({recordSeconds}s)
-                </span>
-                <span>{micLevel > 5 ? "Hearing you!" : "Speak louder..."}</span>
-              </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-75"
-                  style={{ width: `${Math.max(4, micLevel)}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="mt-3 flex gap-2">
-            {!listening && !liveActive ? (
-              <button
-                type="button"
-                onClick={startBrowserVoice}
-                className="focus-ring flex-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                Speak (Free · Groq/Gemini)
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopOrInterrupt}
-                className="focus-ring flex-1 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700"
-              >
-                {listening ? "Stop & Send" : "Stop / Interrupt"}
-              </button>
-            )}
-            {!liveActive && !listening && (
-              <button
-                type="button"
-                onClick={startLiveVoice}
-                title="Requires paid OPENAI_API_KEY"
-                className="focus-ring rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                WebRTC
-              </button>
-            )}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void runUtterance(typedCommand, true);
-            }}
-            className="mt-2 flex gap-1.5"
-          >
-            <input
-              type="text"
-              value={typedCommand}
-              onChange={(e) => setTypedCommand(e.target.value)}
-              placeholder='Or type: "Java jobs for freshers"'
-              className="focus-ring flex-1 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <button
-              type="submit"
-              className="focus-ring rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600"
-            >
-              Go
-            </button>
-          </form>
-
-          {chatLog.length > 0 ? (
-            <div className="mt-3 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs">
-              {chatLog.map((entry, idx) => (
-                <div
-                  key={idx}
-                  className={`rounded-lg px-2.5 py-1.5 leading-relaxed ${
-                    entry.role === "user"
-                      ? "ml-6 bg-indigo-600 text-white"
-                      : "mr-6 bg-white text-slate-800 ring-1 ring-slate-200"
-                  }`}
-                >
-                  <span className="mr-1 font-bold opacity-80">
-                    {entry.role === "user" ? "You:" : "AI:"}
-                  </span>
-                  {entry.text}
-                </div>
-              ))}
-            </div>
-          ) : (
-            lastSummary && (
-              <p className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/70 p-2.5 text-xs leading-relaxed text-indigo-950">
-                {lastSummary}
-              </p>
-            )
-          )}
-
-          <div className="mt-2 flex items-center justify-between text-[11px]">
-            <button
-              type="button"
-              onClick={() => {
-                setVoiceReplyEnabled((prev) => {
-                  if (prev) stopBrowserSpeech();
-                  return !prev;
-                });
-              }}
-              className="font-semibold text-slate-600 hover:text-indigo-600"
-            >
-              {voiceReplyEnabled ? "🔊 AI Voice Reply: ON" : "🔇 AI Voice Reply: OFF"}
-            </button>
-            {lastSummary && (
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudioPlayback();
-                  speakBrowserText(lastSummary, setStatusMessage, setReplyAudioUrl);
-                }}
-                className="font-semibold text-indigo-600 hover:text-indigo-700"
-              >
-                ↻ Replay reply
-              </button>
-            )}
-          </div>
-
-          {replyAudioUrl && (
-            <audio
-              controls
-              src={replyAudioUrl}
-              className="mt-2 h-8 w-full"
-              aria-label="AI voice reply audio player"
-            />
-          )}
-
-          {externalLink && (
-            <a
-              href={externalLink.url}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="mt-2 block rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-center text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-            >
-              {externalLink.label} ↗
-            </a>
-          )}
-
-          {pendingConfirmation && (
-            <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs">
-              <p className="font-bold text-amber-900">2-Step Admin Confirmation</p>
-              <p className="mt-1 text-amber-950">{pendingConfirmation.summary_text}</p>
-              <div className="mt-2 grid gap-1.5 text-[11px]">
-                {pendingConfirmation.before_snapshot && (
-                  <div className="rounded bg-white px-2 py-1 text-slate-600 ring-1 ring-slate-200">
-                    Before: {JSON.stringify(pendingConfirmation.before_snapshot)}
-                  </div>
+            <div className="px-5 pb-5 pt-3">
+              {/* Latest transcript / Siri floating captions */}
+              <div className="max-h-36 min-h-[44px] space-y-2 overflow-y-auto px-1 text-center">
+                {chatLog.length > 0 ? (
+                  chatLog.slice(-4).map((entry, idx) => (
+                    <p
+                      key={idx}
+                      className={
+                        entry.role === "user"
+                          ? "text-xs font-medium text-cyan-300/90"
+                          : "text-sm font-medium leading-snug text-white"
+                      }
+                    >
+                      {entry.role === "user" ? `“${entry.text}”` : entry.text}
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-sm font-medium text-slate-300">
+                    Ask me to find jobs, open sections, or apply.
+                  </p>
                 )}
-                <div className="rounded bg-white px-2 py-1 text-emerald-800 ring-1 ring-emerald-200">
-                  After: {JSON.stringify(pendingConfirmation.after_payload)}
+              </div>
+
+              {/* Center Interactive Siri Orb */}
+              <div className="my-4 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (listening || liveActive) {
+                      void stopOrInterrupt();
+                    } else {
+                      void startBrowserVoice();
+                    }
+                  }}
+                  aria-label={listening ? "Stop and send voice command" : "Tap to speak"}
+                  className="rounded-full focus:outline-none focus:ring-2 focus:ring-cyan-400/70"
+                >
+                  <SiriOrb
+                    active={listening || liveActive}
+                    speaking={isSpeaking}
+                    level={micLevel}
+                    size="lg"
+                  />
+                </button>
+                <p className="text-[11px] font-medium text-slate-300">
+                  {listening
+                    ? `Listening (${recordSeconds}s) · ${micLevel > 5 ? "Hearing you" : "Speak louder"}`
+                    : statusMessage}
+                </p>
+              </div>
+
+              {/* Inline Audio Player & Replay */}
+              {replyAudioUrl && (
+                <div className="mb-3 flex items-center gap-2">
+                  <audio
+                    controls
+                    src={replyAudioUrl}
+                    className="h-8 flex-1 opacity-90"
+                    aria-label="AI voice reply player"
+                  />
+                  {lastSummary && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        unlockAudioPlayback();
+                        speakBrowserText(lastSummary, setStatusMessage, setReplyAudioUrl);
+                      }}
+                      className="rounded-full bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/20"
+                    >
+                      ↻
+                    </button>
+                  )}
                 </div>
-              </div>
-              <div className="mt-2.5 flex gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await fetch(
-                      `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/approve`,
-                      { method: "POST", credentials: "include" }
-                    );
-                    setStatusMessage(
-                      res.ok ? "Change approved and committed." : `Approve failed (${res.status})`
-                    );
-                    setPendingConfirmation(null);
-                  }}
-                  className="flex-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
-                >
-                  Approve
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await fetch(
-                      `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/reject`,
-                      { method: "POST", credentials: "include" }
-                    );
-                    setStatusMessage("Action rejected — nothing changed.");
-                    setPendingConfirmation(null);
-                  }}
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Reject
-                </button>
-              </div>
-            </div>
-          )}
+              )}
 
-          {sessionRole === "admin" && (
-            <>
-              <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-amber-700">
-                Admin Voice Tools
-              </p>
-              <div className="mt-1.5 flex flex-col gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => runSampleTool("admin_list_pending_jobs", {})}
-                  className="focus-ring rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-left text-xs font-medium text-amber-900 hover:bg-amber-100"
+              {externalLink && (
+                <a
+                  href={externalLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="mb-3 block rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-center text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
                 >
-                  &ldquo;Show all pending job posts&rdquo;
-                </button>
-                <button
-                  type="button"
-                  onClick={() => runSampleTool("admin_list_expiring_jobs", { days: 1 })}
-                  className="focus-ring rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-left text-xs font-medium text-amber-900 hover:bg-amber-100"
-                >
-                  &ldquo;Find jobs expiring tomorrow&rdquo;
-                </button>
-                <button
-                  type="button"
-                  onClick={() => runSampleTool("admin_get_traffic_stats", {})}
-                  className="focus-ring rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-left text-xs font-medium text-amber-900 hover:bg-amber-100"
-                >
-                  &ldquo;Show website traffic statistics&rdquo;
-                </button>
-              </div>
-            </>
-          )}
+                  {externalLink.label} ↗
+                </a>
+              )}
 
-          <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-            Test LangGraph Visitor Tools
-          </p>
-          <div className="mt-1.5 flex max-h-48 flex-col gap-1.5 overflow-y-auto">
-            {SAMPLE_TOOL_COMMANDS.map((cmd) => (
-              <button
-                key={cmd.label}
-                type="button"
-                onClick={() => runSampleTool(cmd.tool, cmd.args)}
-                className="focus-ring flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-left text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+              {pendingConfirmation && (
+                <div className="mb-3 rounded-2xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs text-amber-100">
+                  <p className="font-bold text-amber-200">Confirm Admin Action</p>
+                  <p className="mt-1">{pendingConfirmation.summary_text}</p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(
+                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/approve`,
+                          { method: "POST", credentials: "include" }
+                        );
+                        setStatusMessage(res.ok ? "Approved & saved." : `Failed (${res.status})`);
+                        setPendingConfirmation(null);
+                      }}
+                      className="flex-1 rounded-full bg-emerald-500 py-1.5 font-semibold text-white hover:bg-emerald-600"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch(
+                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/reject`,
+                          { method: "POST", credentials: "include" }
+                        );
+                        setStatusMessage("Cancelled.");
+                        setPendingConfirmation(null);
+                      }}
+                      className="flex-1 rounded-full bg-white/15 py-1.5 font-semibold text-white hover:bg-white/25"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Frosted Glass Input Pill */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runUtterance(typedCommand, true);
+                }}
+                className="flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1.5"
               >
-                <span>&ldquo;{cmd.label}&rdquo;</span>
-                <span aria-hidden="true">→</span>
-              </button>
-            ))}
-          </div>
-            </>
+                <input
+                  type="text"
+                  value={typedCommand}
+                  onChange={(e) => setTypedCommand(e.target.value)}
+                  placeholder="Ask VoicePilot…"
+                  className="flex-1 bg-transparent px-1 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-full bg-white/20 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-white/30"
+                >
+                  Send
+                </button>
+              </form>
+
+              {/* Subtle footer controls */}
+              <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => setShowShortcuts((prev) => !prev)}
+                  className="hover:text-white"
+                >
+                  {showShortcuts ? "Hide commands" : "Quick commands"}
+                </button>
+                {!liveActive && !listening && (
+                  <button
+                    type="button"
+                    onClick={startLiveVoice}
+                    title="Optional OpenAI Realtime WebRTC (requires paid key)"
+                    className="hover:text-cyan-300"
+                  >
+                    Live WebRTC
+                  </button>
+                )}
+              </div>
+
+              {showShortcuts && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {SAMPLE_TOOL_COMMANDS.map((cmd) => (
+                    <button
+                      key={cmd.label}
+                      type="button"
+                      onClick={() => void runSampleTool(cmd.tool, cmd.args)}
+                      className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20 hover:text-white"
+                    >
+                      {cmd.label}
+                    </button>
+                  ))}
+                  {sessionRole === "admin" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void runSampleTool("admin_list_pending_jobs", {})}
+                        className="rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
+                      >
+                        Pending jobs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runSampleTool("admin_list_expiring_jobs", { days: 1 })}
+                        className="rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
+                      >
+                        Expiring tomorrow
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => {
-          unlockAudioPlayback();
-          setOpen((prev) => !prev);
-        }}
-        className={`focus-ring inline-flex items-center gap-2 rounded-full px-4 py-3 text-sm font-semibold text-white shadow-lg transition ${
-          liveActive ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"
-        }`}
-      >
-        <svg
-          className="h-4 w-4"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      {/* Floating Collapsed Siri Orb Launcher (bottom-center like iPhone Siri!) */}
+      {!open && (
+        <button
+          type="button"
+          onClick={() => {
+            unlockAudioPlayback();
+            setOpen(true);
+          }}
+          aria-label="Open VoicePilot Siri Assistant"
+          className="group flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/85 p-1.5 pr-4 shadow-[0_12px_40px_rgba(99,102,241,0.55)] backdrop-blur-xl transition hover:scale-105"
         >
-          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-          <line x1="12" x2="12" y1="19" y2="22" />
-        </svg>
-        {liveActive ? "Voice Live" : open ? "Hide Voice" : "Start Voice"}
-      </button>
+          <SiriOrb active={liveActive} speaking={isSpeaking} level={micLevel} size="sm" />
+          <span className="text-xs font-semibold tracking-wide text-white">
+            {authState === "authenticated" && firstName ? `Ask VoicePilot, ${firstName}` : "VoicePilot"}
+          </span>
+        </button>
+      )}
     </div>
   );
 }

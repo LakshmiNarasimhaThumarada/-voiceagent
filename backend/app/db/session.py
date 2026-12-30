@@ -7,10 +7,14 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
+import os
+
 engine = create_async_engine(
     settings.database_url,
-    echo=settings.debug and settings.app_env == "development",
+    echo=os.getenv("SQL_ECHO", "false").lower() == "true",
     pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
 )
 
 AsyncSessionLocal = async_sessionmaker(
