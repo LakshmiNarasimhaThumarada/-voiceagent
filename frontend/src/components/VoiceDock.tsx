@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FriendAvatar, type FriendMood } from "@/components/FriendAvatar";
 import { useAuth } from "@/components/AuthProvider";
 import {
   dispatchUICommand,
@@ -64,78 +65,6 @@ const SAMPLE_TOOL_COMMANDS: {
   },
 ];
 
-function SiriOrb({
-  active,
-  speaking,
-  level,
-  size = "lg",
-}: {
-  active: boolean;
-  speaking: boolean;
-  level: number;
-  size?: "sm" | "lg";
-}) {
-  const scale = active ? 1 + Math.min(0.28, level / 220) : speaking ? 1.06 : 1;
-  const dim = size === "lg" ? "h-20 w-20" : "h-12 w-12";
-  const innerDim = size === "lg" ? "h-16 w-16" : "h-9 w-9";
-
-  return (
-    <span
-      className={`relative inline-flex ${dim} items-center justify-center transition-transform duration-100`}
-      style={{ transform: `scale(${scale})` }}
-    >
-      {/* Pulsing aura rings */}
-      {(active || speaking) && (
-        <>
-          <span className="siri-ring-pulse absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400/50 via-indigo-500/40 to-pink-500/50" />
-          <span
-            className="siri-ring-pulse absolute inset-0 rounded-full bg-gradient-to-tr from-purple-400/40 to-cyan-400/40"
-            style={{ animationDelay: "0.6s" }}
-          />
-        </>
-      )}
-
-      {/* Outer diffused glow */}
-      <span
-        className={`absolute inset-0 rounded-full blur-md transition-opacity ${
-          active || speaking ? "opacity-90" : "opacity-60"
-        } ${active ? "siri-orb-active" : "siri-orb-gradient"}`}
-      />
-
-      {/* Crisp fluid rotating orb core */}
-      <span
-        className={`relative flex ${innerDim} items-center justify-center overflow-hidden rounded-full shadow-inner ring-1 ring-white/40 ${
-          active ? "siri-orb-active" : "siri-orb-gradient"
-        }`}
-      >
-        {/* Specular glass highlight (iPhone Siri sheen) */}
-        <span className="absolute -top-2 left-1/2 h-1/2 w-4/5 -translate-x-1/2 rounded-full bg-white/40 blur-[4px]" />
-        <span className="absolute inset-2 rounded-full bg-gradient-to-br from-white/25 via-transparent to-indigo-950/30" />
-
-        {/* Inner floating wave dots when active */}
-        {active ? (
-          <span className="relative z-10 flex items-center gap-1">
-            <span
-              className="w-1 rounded-full bg-white transition-all duration-75"
-              style={{ height: `${Math.max(8, Math.round(level * 0.24) + 6)}px` }}
-            />
-            <span
-              className="w-1 rounded-full bg-white transition-all duration-75"
-              style={{ height: `${Math.max(12, Math.round(level * 0.34) + 10)}px` }}
-            />
-            <span
-              className="w-1 rounded-full bg-white transition-all duration-75"
-              style={{ height: `${Math.max(8, Math.round(level * 0.24) + 6)}px` }}
-            />
-          </span>
-        ) : (
-          <span className="relative z-10 h-2.5 w-2.5 rounded-full bg-white/90 shadow-[0_0_12px_rgba(255,255,255,0.9)]" />
-        )}
-      </span>
-    </span>
-  );
-}
-
 export function VoiceDock() {
   const router = useRouter();
   const pathname = usePathname();
@@ -153,7 +82,8 @@ export function VoiceDock() {
   const [micLevel, setMicLevel] = useState(0);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [typedCommand, setTypedCommand] = useState("");
-  const [statusMessage, setStatusMessage] = useState("Tap the orb and ask me anything.");
+  const [statusMessage, setStatusMessage] = useState("Tap me and say hi — I'm here to help!");
+  const [isGreetingWave, setIsGreetingWave] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [externalLink, setExternalLink] = useState<{ url: string; label: string } | null>(null);
   const [pendingConfirmation, setPendingConfirmation] =
@@ -170,7 +100,28 @@ export function VoiceDock() {
   const timerRef = useRef<number | null>(null);
 
   const isSpeaking = statusMessage.includes("Speaking");
+  const isThinking =
+    statusMessage.includes("Thinking") ||
+    statusMessage.includes("Transcribing") ||
+    statusMessage.includes("Generating") ||
+    statusMessage.includes("Running") ||
+    statusMessage.includes("Connecting") ||
+    statusMessage.includes("Catching") ||
+    statusMessage.includes("One sec") ||
+    statusMessage.includes("Let me check");
   const firstName = userName?.trim().split(" ")[0] ?? "";
+  const avatarMood: FriendMood =
+    authState !== "authenticated"
+      ? "guest"
+      : listening || liveActive
+        ? "listening"
+        : isSpeaking
+          ? "speaking"
+          : isThinking
+            ? "thinking"
+            : isGreetingWave
+              ? "greeting"
+              : "idle";
 
   const handleCommand = useCallback(
     (cmd: UICommandEnvelope) => {
@@ -216,11 +167,22 @@ export function VoiceDock() {
       setGreetedUser(userName);
       setLastSummary(greeting);
       setChatLog([{ role: "assistant", text: greeting }]);
+      setIsGreetingWave(true);
+      const waveTimer = window.setTimeout(() => setIsGreetingWave(false), 4200);
       if (voiceReplyEnabled) {
         speakBrowserText(greeting, setStatusMessage, setReplyAudioUrl);
       }
+      return () => window.clearTimeout(waveTimer);
     }
   }, [open, authState, userName, greetedUser, voiceReplyEnabled]);
+
+  // Brief friendly wave whenever the user opens the chat panel.
+  useEffect(() => {
+    if (!open || authState !== "authenticated") return;
+    setIsGreetingWave(true);
+    const timer = window.setTimeout(() => setIsGreetingWave(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [open, authState]);
 
   useEffect(() => {
     const ws = wsRef.current;
@@ -292,7 +254,7 @@ export function VoiceDock() {
     setChatLog((prev) => [...prev.slice(-9), { role: "user", text: cleaned }]);
     setTypedCommand("");
     try {
-      setStatusMessage("Thinking...");
+      setStatusMessage("Let me check that for you…");
       const sid = await ensureSession();
       const result = await sendVoiceUtterance(sid, cleaned, generationRef.current);
       const replyText = result.spoken_hint || result.result_summary;
@@ -326,7 +288,7 @@ export function VoiceDock() {
         setRecordSeconds(Math.floor((Date.now() - startedAt) / 1000));
       }, 250);
       setListening(true);
-      setStatusMessage("Listening… tap the orb when done");
+      setStatusMessage("I'm listening… tap me when you're done");
     } catch (err) {
       const name = err instanceof Error ? err.name : "UnknownError";
       const msg = err instanceof Error ? err.message : String(err);
@@ -351,7 +313,7 @@ export function VoiceDock() {
         return;
       }
       try {
-        setStatusMessage("Transcribing…");
+        setStatusMessage("One sec, catching what you said…");
         const sid = await ensureSession();
         const result = await sendVoiceAudio(sid, wavBlob, generationRef.current);
         const replyText = result.spoken_hint || result.result_summary;
@@ -384,7 +346,7 @@ export function VoiceDock() {
       rtcRef.current = null;
       setLiveActive(false);
     }
-    setStatusMessage("Tap the orb and ask me anything.");
+    setStatusMessage("Tap me and say hi — I'm here to help!");
   }
 
   async function runSampleTool(tool: string, args: Record<string, unknown>) {
@@ -430,10 +392,26 @@ export function VoiceDock() {
           {/* Header bar */}
           <div className="flex items-center justify-between px-5 pt-4">
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-gradient-to-tr from-cyan-400 to-pink-500" />
-              <span className="text-xs font-semibold tracking-wide text-slate-200">
-                {authState === "authenticated" && firstName ? `Hey, ${firstName}` : "VoicePilot"}
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="friend-online-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
               </span>
+              <div className="leading-tight">
+                <span className="block text-xs font-semibold tracking-wide text-white">
+                  {authState === "authenticated" && firstName
+                    ? `Hey, ${firstName}!`
+                    : "VoicePilot"}
+                </span>
+                <span className="block text-[10px] text-slate-300/90">
+                  {listening
+                    ? "Listening to you…"
+                    : isSpeaking
+                      ? "Talking with you"
+                      : isThinking
+                        ? "Thinking…"
+                        : "Your friendly job buddy"}
+                </span>
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
@@ -475,16 +453,16 @@ export function VoiceDock() {
           {authState !== "authenticated" ? (
             <div className="px-6 pb-7 pt-5 text-center">
               <div className="mb-4 flex justify-center">
-                <SiriOrb active={false} speaking={false} level={0} size="lg" />
+                <FriendAvatar mood="guest" size="lg" />
               </div>
               <h2 className="text-lg font-bold tracking-tight text-white">
-                {authState === "checking" ? "Checking access…" : "Sign in to talk to VoicePilot"}
+                {authState === "checking" ? "One sec, checking in…" : "Hi! I’m your VoicePilot friend"}
               </h2>
               {authState === "guest" && (
                 <>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                    Once you sign in, I&rsquo;ll greet you by name and help you search, compare,
-                    and apply for jobs hands-free.
+                    Sign in and I&rsquo;ll greet you by name, chat with you out loud, and help
+                    you find, compare, and apply for jobs together.
                   </p>
                   <div className="mt-5 flex justify-center gap-2.5">
                     <Link
@@ -507,30 +485,34 @@ export function VoiceDock() {
             </div>
           ) : (
             <div className="px-5 pb-5 pt-3">
-              {/* Latest transcript / Siri floating captions */}
-              <div className="max-h-36 min-h-[44px] space-y-2 overflow-y-auto px-1 text-center">
+              {/* Friendly Speech Bubble Captions */}
+              <div className="max-h-36 min-h-[44px] space-y-2 overflow-y-auto px-1">
                 {chatLog.length > 0 ? (
                   chatLog.slice(-4).map((entry, idx) => (
-                    <p
+                    <div
                       key={idx}
-                      className={
-                        entry.role === "user"
-                          ? "text-xs font-medium text-cyan-300/90"
-                          : "text-sm font-medium leading-snug text-white"
-                      }
+                      className={`flex ${entry.role === "user" ? "justify-end" : "justify-start"}`}
                     >
-                      {entry.role === "user" ? `“${entry.text}”` : entry.text}
-                    </p>
+                      <p
+                        className={
+                          entry.role === "user"
+                            ? "max-w-[85%] rounded-2xl rounded-br-sm bg-cyan-500/20 px-3 py-1.5 text-xs font-medium text-cyan-100 ring-1 ring-cyan-400/30"
+                            : "max-w-[90%] rounded-2xl rounded-bl-sm bg-white/10 px-3 py-1.5 text-[13px] font-medium leading-snug text-white ring-1 ring-white/15"
+                        }
+                      >
+                        {entry.text}
+                      </p>
+                    </div>
                   ))
                 ) : (
-                  <p className="text-sm font-medium text-slate-300">
-                    Ask me to find jobs, open sections, or apply.
+                  <p className="text-center text-sm font-medium text-slate-300">
+                    Hey friend! Ask me to find jobs, open sections, or apply together.
                   </p>
                 )}
               </div>
 
-              {/* Center Interactive Siri Orb */}
-              <div className="my-4 flex flex-col items-center gap-2">
+              {/* Center Interactive Friendly Person Avatar */}
+              <div className="my-4 flex flex-col items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -540,20 +522,37 @@ export function VoiceDock() {
                       void startBrowserVoice();
                     }
                   }}
-                  aria-label={listening ? "Stop and send voice command" : "Tap to speak"}
-                  className="rounded-full focus:outline-none focus:ring-2 focus:ring-cyan-400/70"
+                  aria-label={
+                    listening
+                      ? "Stop listening and send your message"
+                      : "Tap your VoicePilot friend to talk"
+                  }
+                  className="group rounded-full transition-transform hover:scale-[1.03] active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-cyan-400/70"
                 >
-                  <SiriOrb
-                    active={listening || liveActive}
-                    speaking={isSpeaking}
-                    level={micLevel}
-                    size="lg"
-                  />
+                  <FriendAvatar mood={avatarMood} level={micLevel} size="lg" />
                 </button>
-                <p className="text-[11px] font-medium text-slate-300">
+
+                {/* Live reactive sound bars while listening */}
+                {listening && (
+                  <span className="flex h-4 items-center gap-1" aria-hidden="true">
+                    {[0.35, 0.7, 1, 0.7, 0.35].map((mult, idx) => (
+                      <span
+                        key={idx}
+                        className="w-1 rounded-full bg-emerald-400 transition-all duration-75"
+                        style={{
+                          height: `${Math.max(5, Math.min(16, Math.round(micLevel * 0.42 * mult) + 5))}px`,
+                        }}
+                      />
+                    ))}
+                  </span>
+                )}
+
+                <p className="text-center text-[11px] font-medium text-slate-200/90">
                   {listening
-                    ? `Listening (${recordSeconds}s) · ${micLevel > 5 ? "Hearing you" : "Speak louder"}`
-                    : statusMessage}
+                    ? `Listening (${recordSeconds}s) · ${micLevel > 5 ? "I hear you!" : "Go ahead, speak up"}`
+                    : isSpeaking
+                      ? "Talking to you… tap me to interrupt"
+                      : statusMessage}
                 </p>
               </div>
 
@@ -641,7 +640,7 @@ export function VoiceDock() {
                   type="text"
                   value={typedCommand}
                   onChange={(e) => setTypedCommand(e.target.value)}
-                  placeholder="Ask VoicePilot…"
+                  placeholder="Type or tap me to talk…"
                   className="flex-1 bg-transparent px-1 text-xs text-white placeholder:text-slate-400 focus:outline-none"
                 />
                 <button
@@ -710,7 +709,7 @@ export function VoiceDock() {
         </div>
       )}
 
-      {/* Floating Collapsed Siri Orb Launcher (bottom-center like iPhone Siri!) */}
+      {/* Floating Collapsed Friendly Companion Launcher */}
       {!open && (
         <button
           type="button"
@@ -718,12 +717,19 @@ export function VoiceDock() {
             unlockAudioPlayback();
             setOpen(true);
           }}
-          aria-label="Open VoicePilot Siri Assistant"
-          className="group flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/85 p-1.5 pr-4 shadow-[0_12px_40px_rgba(99,102,241,0.55)] backdrop-blur-xl transition hover:scale-105"
+          aria-label="Talk to your VoicePilot friend"
+          className="group flex items-center gap-2.5 rounded-full border border-white/20 bg-slate-950/90 p-1 pr-4 shadow-[0_12px_40px_rgba(99,102,241,0.5)] backdrop-blur-xl transition hover:scale-105 hover:border-indigo-300/40"
         >
-          <SiriOrb active={liveActive} speaking={isSpeaking} level={micLevel} size="sm" />
-          <span className="text-xs font-semibold tracking-wide text-white">
-            {authState === "authenticated" && firstName ? `Ask VoicePilot, ${firstName}` : "VoicePilot"}
+          <FriendAvatar mood={liveActive ? "listening" : isSpeaking ? "speaking" : "idle"} level={micLevel} size="sm" />
+          <span className="text-left leading-tight">
+            <span className="block text-xs font-semibold tracking-wide text-white">
+              {authState === "authenticated" && firstName
+                ? `Hey ${firstName}, let’s talk`
+                : "Meet VoicePilot"}
+            </span>
+            <span className="block text-[10px] text-emerald-300/90">
+              {authState === "authenticated" ? "Online · Tap to chat" : "Your job buddy"}
+            </span>
           </span>
         </button>
       )}

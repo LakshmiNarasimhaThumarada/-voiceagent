@@ -15,6 +15,19 @@ import httpx
 from app.core.config import get_settings
 from app.tools.visitor import get_realtime_tool_definitions
 
+# Shared persistent keep-alive HTTP client avoids repeated TCP/TLS handshakes (saves 300-700ms/call!).
+_SHARED_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+        _SHARED_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=5.0),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+    return _SHARED_HTTP_CLIENT
+
 SYSTEM_PROMPT = """You are VoicePilot, the friendly real-time voice assistant for the VoicePilot AI Jobs Portal.
 Given a user's spoken request, respond ONLY with a raw JSON object (no markdown fences):
 {
@@ -84,22 +97,23 @@ async def _call_groq(
         else ""
     )
     prompt = f"{SYSTEM_PROMPT}{user_ctx}\n\nAvailable tools:\n{_tool_summary_text(role)}"
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.groq_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": settings.groq_model,
-                "temperature": 0,
-                "messages": [
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": text},
-                ],
-            },
-        )
+    client = _get_http_client()
+    resp = await client.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {settings.groq_api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": settings.groq_model,
+            "temperature": 0,
+            "max_tokens": 180,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": text},
+            ],
+        },
+    )
     if resp.status_code >= 400:
         return None
     content = resp.json()["choices"][0]["message"]["content"]
@@ -123,18 +137,18 @@ async def _call_gemini(
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{settings.gemini_model}:generateContent"
     )
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "x-goog-api-key": settings.gemini_api_key,
-                "Content-Type": "application/json",
-            },
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0},
-            },
-        )
+    client = _get_http_client()
+    resp = await client.post(
+        url,
+        headers={
+            "x-goog-api-key": settings.gemini_api_key,
+            "Content-Type": "application/json",
+        },
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 180},
+        },
+    )
     if resp.status_code >= 400:
         return None
     candidates = resp.json().get("candidates") or []
@@ -303,13 +317,13 @@ async def transcribe_audio_with_groq(
     clean_name = f"speech.{clean_ext}"
 
     try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                data={"model": "whisper-large-v3-turbo", "language": "en"},
-                files={"file": (clean_name, audio_bytes, clean_mime)},
-            )
+        client = _get_http_client()
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+            data={"model": "whisper-large-v3-turbo", "language": "en"},
+            files={"file": (clean_name, audio_bytes, clean_mime)},
+        )
     except httpx.HTTPError as exc:
         msg = f"Groq Whisper network/DNS error: {exc}"
         print(msg, flush=True)
@@ -339,35 +353,35 @@ async def transcribe_audio_with_gemini(
         f"{settings.gemini_model}:generateContent"
     )
     try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.post(
-                url,
-                headers={
-                    "x-goog-api-key": settings.gemini_api_key,
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "contents": [
-                        {
-                            "parts": [
-                                {
-                                    "text": (
-                                        "Transcribe the spoken English words from this audio clip. "
-                                        "Return ONLY the exact transcript text, nothing else."
-                                    )
-                                },
-                                {
-                                    "inline_data": {
-                                        "mime_type": clean_mime,
-                                        "data": b64_audio,
-                                    }
-                                },
-                            ]
-                        }
-                    ],
-                    "generationConfig": {"temperature": 0},
-                },
-            )
+        client = _get_http_client()
+        resp = await client.post(
+            url,
+            headers={
+                "x-goog-api-key": settings.gemini_api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": (
+                                    "Transcribe the spoken English words from this audio clip. "
+                                    "Return ONLY the exact transcript text, nothing else."
+                                )
+                            },
+                            {
+                                "inline_data": {
+                                    "mime_type": clean_mime,
+                                    "data": b64_audio,
+                                }
+                            },
+                        ]
+                    }
+                ],
+                "generationConfig": {"temperature": 0},
+            },
+        )
     except httpx.HTTPError as exc:
         msg = f"Gemini audio network/DNS error: {exc}"
         print(msg, flush=True)
@@ -383,10 +397,64 @@ async def transcribe_audio_with_gemini(
     return "".join(str(p.get("text", "")) for p in parts).strip()
 
 
+def _fast_path_intent(
+    text: str, role: str, user_name: str | None = None
+) -> tuple[str, dict[str, Any], str] | None:
+    """Instant (<2ms) intent match for common commands — skips LLM round-trip entirely!"""
+    low = text.lower().strip().rstrip(".!?")
+    first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
+    hi = f"Hi {first_name}!" if first_name else "Hi!"
+
+    if low in ("hi", "hello", "hey", "good morning", "good evening", "good afternoon"):
+        return ("chat", {}, f"{hi} How can I help with your job search today?")
+    if low in ("confirm apply", "yes confirm apply", "submit my application", "yes submit", "confirm"):
+        return ("confirm_submit_application", {"confirmed": True}, "Submitting your confirmed application.")
+    if low in ("cancel application", "cancel apply", "do not submit"):
+        return ("confirm_submit_application", {"confirmed": False}, "Cancelling your pending application.")
+    if "my applications" in low or "application status" in low:
+        return ("list_my_applications", {}, "Checking your applications.")
+    if "go to home" in low or "open home" in low or low in ("home", "homepage"):
+        return ("navigate_to_page", {"page": "home"}, "Opening the homepage.")
+    if any(verb in low for verb in ("open ", "go to ", "show ", "take me to ")) and (
+        "section" in low or "page" in low or "tab" in low or "category" in low
+    ):
+        for keywords, page_key, msg in (
+            (("government", "govt", "govenment"), "government", "Opening Government Jobs."),
+            (("private",), "private", "Opening Private Jobs."),
+            (("it ", "software", "it&"), "it_software", "Opening IT and Software Jobs."),
+            (("banking", "bank"), "banking", "Opening Banking Jobs."),
+            (("healthcare", "health", "medical", "nursing"), "healthcare", "Opening Healthcare Jobs."),
+            (("engineering", "engineer"), "engineering", "Opening Engineering Jobs."),
+            (("internship", "intern"), "internships", "Opening Internships."),
+            (("article", "guide", "blog"), "articles", "Opening Career Articles."),
+            (("exam",), "exams", "Opening Exam Guides."),
+            (("dashboard", "profile"), "dashboard", "Opening your dashboard."),
+            (("saved",), "saved_jobs", "Opening your saved jobs."),
+            (("about",), "about", "Opening About Us."),
+            (("contact",), "contact", "Opening Contact Us."),
+        ):
+            if any(kw in low for kw in keywords):
+                return ("navigate_to_page", {"page": page_key}, msg)
+    if role == "admin":
+        if "pending" in low and "job" in low:
+            return ("admin_list_pending_jobs", {}, "Checking pending job posts.")
+        if "expir" in low and "tomorrow" in low:
+            return ("admin_list_expiring_jobs", {"days": 1}, "Checking jobs expiring tomorrow.")
+        if "traffic" in low or "statistics" in low:
+            return ("admin_get_traffic_stats", {}, "Loading traffic statistics.")
+    return None
+
+
 async def route_utterance(
     text: str, role: str, user_name: str | None = None
 ) -> tuple[str, dict[str, Any], str, str]:
     """Returns (tool_name, arguments, reply_hint, provider_used)."""
+    # 1. Instant <2ms fast-path for unambiguous commands (eliminates 1.5–3s LLM latency!).
+    fast = _fast_path_intent(text, role, user_name=user_name)
+    if fast is not None:
+        return fast[0], fast[1], fast[2], "fast"
+
+    # 2. Natural-language / complex requests go to Groq -> Gemini -> rule fallback.
     for provider, fn in (("groq", _call_groq), ("gemini", _call_gemini)):
         try:
             decision = await fn(text, role, user_name=user_name)

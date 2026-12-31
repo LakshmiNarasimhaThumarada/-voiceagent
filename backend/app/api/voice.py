@@ -451,7 +451,7 @@ class TtsRequestIn(BaseModel):
     voice: str = Field(default="en-IN-NeerjaNeural", max_length=80)
 
 
-@router.post("/tts", summary="Synthesize natural neural AI speech (MP3) using edge-tts")
+@router.post("/tts", summary="Stream natural neural AI speech (MP3) using edge-tts")
 async def synthesize_speech(
     payload: TtsRequestIn,
     _user: User = Depends(require_seeker_or_admin),
@@ -463,22 +463,19 @@ async def synthesize_speech(
     if cache_key in _TTS_CACHE:
         return StreamingResponse(io.BytesIO(_TTS_CACHE[cache_key]), media_type="audio/mpeg")
 
-    audio_buffer = io.BytesIO()
-    try:
-        communicate = edge_tts.Communicate(cleaned_text, payload.voice)
+    async def audio_stream():
+        audio_buffer = io.BytesIO()
+        communicate = edge_tts.Communicate(cleaned_text, payload.voice, rate="+10%")
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio":
-                audio_buffer.write(chunk["data"])
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Neural TTS unavailable: {exc}",
-        ) from exc
+                data = chunk["data"]
+                audio_buffer.write(data)
+                yield data
+        raw = audio_buffer.getvalue()
+        if raw and len(_TTS_CACHE) < 200 and len(raw) < 512_000:
+            _TTS_CACHE[cache_key] = raw
 
-    audio_bytes = audio_buffer.getvalue()
-    if len(_TTS_CACHE) < 100 and len(audio_bytes) < 512_000:
-        _TTS_CACHE[cache_key] = audio_bytes
-    return StreamingResponse(io.BytesIO(audio_bytes), media_type="audio/mpeg")
+    return StreamingResponse(audio_stream(), media_type="audio/mpeg")
 
 
 @router.post(
