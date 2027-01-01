@@ -5,6 +5,7 @@
 #   docker compose -f infra/docker-compose.yml -f infra/docker-compose.fast.yml --env-file .env up -d --build --renew-anon-volumes frontend
 services:
   frontend:
+    image: voicepilot-frontend-fast:local
     build:
       context: ../frontend
       dockerfile: Dockerfile.prod

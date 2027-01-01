@@ -154,8 +154,11 @@ export function unlockAudioPlayback(): void {
   }
 }
 
-function speakWithBrowserFallback(text: string): void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+function speakWithBrowserFallback(text: string, onEnded?: () => void): void {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    onEnded?.();
+    return;
+  }
   const synth = window.speechSynthesis;
   synth.cancel();
 
@@ -173,12 +176,14 @@ function speakWithBrowserFallback(text: string): void {
   if (preferred) {
     utterance.voice = preferred;
   }
+  utterance.onend = () => onEnded?.();
+  utterance.onerror = () => onEnded?.();
 
   window.setTimeout(() => {
     try {
       synth.speak(utterance);
     } catch {
-      // Ignore autoplay errors
+      onEnded?.();
     }
   }, 50);
 }
@@ -190,54 +195,65 @@ function speakWithBrowserFallback(text: string): void {
 export function speakBrowserText(
   text: string,
   onStatus?: (msg: string) => void,
-  onAudioUrl?: (url: string | null) => void
+  onAudioUrl?: (url: string | null) => void,
+  onEnded?: () => void
 ): void {
   if (typeof window === "undefined") return;
   const trimmed = text.trim().slice(0, 600);
-  if (!trimmed) return;
+  if (!trimmed) {
+    onEnded?.();
+    return;
+  }
 
   stopBrowserSpeech();
 
-  void (async () => {
-    try {
-      onStatus?.("Generating AI voice...");
-      const res = await fetch(`${API_BASE}/voice/tts`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: trimmed, voice: "en-IN-NeerjaNeural" }),
-      });
-      if (!res.ok) {
-        onStatus?.("Using browser voice fallback...");
-        speakWithBrowserFallback(trimmed);
-        return;
-      }
-      const blob = await res.blob();
-      if (!blob.size) {
-        speakWithBrowserFallback(trimmed);
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      onAudioUrl?.(url);
-      const audio = getOrCreateAudioEl();
-      audio.src = url;
-      audio.volume = 1.0;
-      activeAudioUrl = url;
-      audio.onended = () => {
-        onStatus?.("Finished speaking.");
-      };
-      onStatus?.("🔊 Speaking...");
-      await audio.play();
-    } catch {
+  // Stream MP3 progressively so playback begins on the VERY FIRST frame (~350-600ms)
+  // instead of waiting for 100% of the MP3 blob to finish downloading!
+  const streamUrl = `${API_BASE}/voice/tts?text=${encodeURIComponent(trimmed)}&voice=en-IN-NeerjaNeural`;
+  const audio = getOrCreateAudioEl();
+  let fellBack = false;
+
+  audio.crossOrigin = "use-credentials";
+  audio.preload = "auto";
+  audio.volume = 1.0;
+  onAudioUrl?.(null);
+  onStatus?.("Generating AI voice...");
+
+  audio.onplaying = () => {
+    onStatus?.("🔊 Speaking...");
+  };
+  audio.onended = () => {
+    // Expose replay player only after playback finishes so the browser hits
+    // the warm backend TTS cache instead of opening a duplicate edge-tts stream.
+    onAudioUrl?.(streamUrl);
+    onStatus?.("Finished speaking.");
+    onEnded?.();
+  };
+  audio.onerror = () => {
+    if (fellBack) return;
+    fellBack = true;
+    onStatus?.("Using browser voice fallback...");
+    speakWithBrowserFallback(trimmed, onEnded);
+  };
+
+  audio.src = streamUrl;
+  const playPromise = audio.play();
+  if (playPromise && typeof playPromise.catch === "function") {
+    playPromise.catch(() => {
+      if (fellBack) return;
+      onAudioUrl?.(streamUrl);
       onStatus?.("Autoplay blocked — press ▶ on the audio player below.");
-    }
-  })();
+    });
+  }
 }
 
 export function stopBrowserSpeech(): void {
   if (typeof window === "undefined") return;
   if (activeAudioEl) {
     try {
+      activeAudioEl.onplaying = null;
+      activeAudioEl.onended = null;
+      activeAudioEl.onerror = null;
       activeAudioEl.pause();
       activeAudioEl.currentTime = 0;
     } catch {

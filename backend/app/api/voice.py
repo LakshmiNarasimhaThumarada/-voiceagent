@@ -27,6 +27,9 @@ from app.schemas.voice import (
 from pydantic import BaseModel, Field
 
 import io
+import json
+import time
+from fastapi import Query
 from fastapi.responses import StreamingResponse
 from app.voice.free_agent import (
     route_utterance,
@@ -291,10 +294,12 @@ async def handle_utterance(
     turn_id = uuid4()
     task_id = uuid4()
 
+    t_start = time.perf_counter()
     text = payload.text.strip()
     tool_name, args, reply_hint, provider = await route_utterance(
         text, session.role_snapshot, user_name=user.full_name
     )
+    route_ms = round((time.perf_counter() - t_start) * 1000, 1)
 
     db.add(
         VoiceMessage(
@@ -305,7 +310,6 @@ async def handle_utterance(
             generation_id=gen_id,
         )
     )
-    await db.commit()
 
     # Handle pure conversational replies (greetings, general questions) directly without forcing a page jump!
     if tool_name == "chat":
@@ -325,6 +329,18 @@ async def handle_utterance(
         )
         session.last_active_at = datetime.now(UTC)
         await db.commit()
+        print(
+            json.dumps(
+                {
+                    "event": "voice_timing",
+                    "provider": provider,
+                    "tool": "chat",
+                    "route_ms": route_ms,
+                    "total_ms": round((time.perf_counter() - t_start) * 1000, 1),
+                }
+            ),
+            flush=True,
+        )
         return UtteranceOut(
             status="completed",
             tool_name="chat",
@@ -338,6 +354,7 @@ async def handle_utterance(
             provider=provider,
         )
 
+    t_graph = time.perf_counter()
     graph = build_visitor_tool_graph(db=db, session=session, user=user)
     final_state = await graph.ainvoke(
         {
@@ -355,6 +372,7 @@ async def handle_utterance(
             "ui_commands": [],
         }
     )
+    graph_ms = round((time.perf_counter() - t_graph) * 1000, 1)
 
     if final_state["status"] == "completed":
         db.add(
@@ -368,9 +386,25 @@ async def handle_utterance(
             )
         )
         session.last_active_at = datetime.now(UTC)
-        await db.commit()
+    await db.commit()
+
+    if final_state["status"] == "completed":
         for ui_cmd in final_state["ui_commands"]:
             await publish_session_event(session.id, ui_cmd)
+
+    print(
+        json.dumps(
+            {
+                "event": "voice_timing",
+                "provider": provider,
+                "tool": tool_name,
+                "route_ms": route_ms,
+                "graph_ms": graph_ms,
+                "total_ms": round((time.perf_counter() - t_start) * 1000, 1),
+            }
+        ),
+        flush=True,
+    )
 
     return UtteranceOut(
         status=final_state["status"],
@@ -411,6 +445,7 @@ async def handle_audio_utterance(
     transcript = ""
 
     # 1. Try Groq Whisper first (fastest), then automatically fall back to Gemini native audio.
+    t_stt = time.perf_counter()
     try:
         transcript = await transcribe_audio_with_groq(
             audio_bytes, filename=filename, content_type=content_type
@@ -427,6 +462,16 @@ async def handle_audio_utterance(
                 status_code=503,
                 detail=" | ".join(errors),
             ) from gem_exc
+    print(
+        json.dumps(
+            {
+                "event": "voice_stt_timing",
+                "bytes": len(audio_bytes),
+                "stt_ms": round((time.perf_counter() - t_stt) * 1000, 1),
+            }
+        ),
+        flush=True,
+    )
 
     if not transcript:
         raise HTTPException(
@@ -451,31 +496,51 @@ class TtsRequestIn(BaseModel):
     voice: str = Field(default="en-IN-NeerjaNeural", max_length=80)
 
 
-@router.post("/tts", summary="Stream natural neural AI speech (MP3) using edge-tts")
-async def synthesize_speech(
-    payload: TtsRequestIn,
-    _user: User = Depends(require_seeker_or_admin),
-) -> StreamingResponse:
+def _build_tts_stream_response(cleaned_text: str, voice: str) -> StreamingResponse:
     import edge_tts
 
-    cleaned_text = payload.text.strip()
-    cache_key = (payload.voice, cleaned_text)
+    headers = {
+        "Cache-Control": "private, max-age=3600",
+        "X-Accel-Buffering": "no",
+    }
+    cache_key = (voice, cleaned_text)
     if cache_key in _TTS_CACHE:
-        return StreamingResponse(io.BytesIO(_TTS_CACHE[cache_key]), media_type="audio/mpeg")
+        return StreamingResponse(
+            io.BytesIO(_TTS_CACHE[cache_key]),
+            media_type="audio/mpeg",
+            headers=headers,
+        )
 
     async def audio_stream():
         audio_buffer = io.BytesIO()
-        communicate = edge_tts.Communicate(cleaned_text, payload.voice, rate="+10%")
+        communicate = edge_tts.Communicate(cleaned_text, voice, rate="+14%")
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio":
                 data = chunk["data"]
                 audio_buffer.write(data)
                 yield data
         raw = audio_buffer.getvalue()
-        if raw and len(_TTS_CACHE) < 200 and len(raw) < 512_000:
+        if raw and len(_TTS_CACHE) < 400 and len(raw) < 512_000:
             _TTS_CACHE[cache_key] = raw
 
-    return StreamingResponse(audio_stream(), media_type="audio/mpeg")
+    return StreamingResponse(audio_stream(), media_type="audio/mpeg", headers=headers)
+
+
+@router.get("/tts", summary="Progressive streaming MP3 speech (starts playing on first frame!)")
+async def synthesize_speech_stream_get(
+    text: str = Query(..., min_length=1, max_length=600),
+    voice: str = Query(default="en-IN-NeerjaNeural", max_length=80),
+    _user: User = Depends(require_seeker_or_admin),
+) -> StreamingResponse:
+    return _build_tts_stream_response(text.strip(), voice)
+
+
+@router.post("/tts", summary="Stream natural neural AI speech (MP3) using edge-tts")
+async def synthesize_speech(
+    payload: TtsRequestIn,
+    _user: User = Depends(require_seeker_or_admin),
+) -> StreamingResponse:
+    return _build_tts_stream_response(payload.text.strip(), payload.voice)
 
 
 @router.post(

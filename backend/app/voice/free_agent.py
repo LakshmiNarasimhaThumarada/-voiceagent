@@ -23,8 +23,8 @@ def _get_http_client() -> httpx.AsyncClient:
     global _SHARED_HTTP_CLIENT
     if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
         _SHARED_HTTP_CLIENT = httpx.AsyncClient(
-            timeout=httpx.Timeout(20.0, connect=5.0),
-            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            timeout=httpx.Timeout(12.0, connect=3.5),
+            limits=httpx.Limits(max_keepalive_connections=12, max_connections=24),
         )
     return _SHARED_HTTP_CLIENT
 
@@ -97,6 +97,22 @@ async def _call_groq(
         else ""
     )
     prompt = f"{SYSTEM_PROMPT}{user_ctx}\n\nAvailable tools:\n{_tool_summary_text(role)}"
+    model_name = settings.groq_model
+    is_reasoning_model = "gpt-oss" in model_name.lower() or "r1" in model_name.lower()
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "temperature": 0,
+        "max_tokens": 320 if is_reasoning_model else 180,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": text},
+        ],
+    }
+    if is_reasoning_model:
+        # Prevents gpt-oss-20b from wasting 2-4s on hidden reasoning tokens!
+        payload["reasoning_effort"] = "low"
+
     client = _get_http_client()
     resp = await client.post(
         "https://api.groq.com/openai/v1/chat/completions",
@@ -104,16 +120,20 @@ async def _call_groq(
             "Authorization": f"Bearer {settings.groq_api_key}",
             "Content-Type": "application/json",
         },
-        json={
-            "model": settings.groq_model,
-            "temperature": 0,
-            "max_tokens": 180,
-            "messages": [
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": text},
-            ],
-        },
+        json=payload,
     )
+    if resp.status_code == 400 and ("response_format" in resp.text or "reasoning_effort" in resp.text):
+        # Retry cleanly for any Groq model that does not support optional flags
+        payload.pop("reasoning_effort", None)
+        payload.pop("response_format", None)
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.groq_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
     if resp.status_code >= 400:
         return None
     content = resp.json()["choices"][0]["message"]["content"]
@@ -321,7 +341,11 @@ async def transcribe_audio_with_groq(
         resp = await client.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            data={"model": "whisper-large-v3-turbo", "language": "en"},
+            data={
+                "model": "whisper-large-v3-turbo",
+                "language": "en",
+                "response_format": "text",
+            },
             files={"file": (clean_name, audio_bytes, clean_mime)},
         )
     except httpx.HTTPError as exc:
@@ -335,7 +359,7 @@ async def transcribe_audio_with_groq(
         )
         print(msg, flush=True)
         raise RuntimeError(msg)
-    return str(resp.json().get("text", "")).strip()
+    return resp.text.strip()
 
 
 async def transcribe_audio_with_gemini(
@@ -401,23 +425,46 @@ def _fast_path_intent(
     text: str, role: str, user_name: str | None = None
 ) -> tuple[str, dict[str, Any], str] | None:
     """Instant (<2ms) intent match for common commands — skips LLM round-trip entirely!"""
-    low = text.lower().strip().rstrip(".!?")
+    low = re.sub(r"[.!?,]+$", "", text.lower().strip()).strip()
     first_name = (user_name or "").strip().split(" ")[0] if user_name else ""
     hi = f"Hi {first_name}!" if first_name else "Hi!"
 
-    if low in ("hi", "hello", "hey", "good morning", "good evening", "good afternoon"):
-        return ("chat", {}, f"{hi} How can I help with your job search today?")
-    if low in ("confirm apply", "yes confirm apply", "submit my application", "yes submit", "confirm"):
-        return ("confirm_submit_application", {"confirmed": True}, "Submitting your confirmed application.")
-    if low in ("cancel application", "cancel apply", "do not submit"):
-        return ("confirm_submit_application", {"confirmed": False}, "Cancelling your pending application.")
+    # Instant friendly small-talk & greetings
+    if low in ("hi", "hello", "hey", "hii", "hi there", "hello there", "good morning", "good evening", "good afternoon"):
+        return ("chat", {}, f"{hi} I'm right here. What jobs can I find for you today?")
+    if low in ("how are you", "how are you doing", "what's up", "whats up"):
+        return ("chat", {}, f"I'm doing great, {first_name or 'friend'}! Ready to hunt down some awesome jobs with you.")
+    if low in ("who are you", "what is your name", "what can you do"):
+        return ("chat", {}, f"I'm VoicePilot, your friendly job buddy! Ask me to search jobs, compare roles, open any section, or apply right here.")
+    if low in ("thank you", "thanks", "thanks a lot", "thank you so much"):
+        return ("chat", {}, f"Anytime, {first_name or 'friend'}! Let me know if you want to check more jobs.")
+    if low in ("bye", "goodbye", "see you", "see you later", "ok bye", "okay bye"):
+        return ("chat", {}, f"Bye {first_name or 'friend'}! Good luck, and tap me whenever you want to chat again.")
+
+    # Instant application & workflow commands
+    if low in ("confirm apply", "yes confirm apply", "submit my application", "yes submit", "confirm", "yes confirm"):
+        return ("confirm_submit_application", {"confirmed": True}, "Submitting your confirmed application!")
+    if low in ("cancel application", "cancel apply", "do not submit", "no cancel"):
+        return ("confirm_submit_application", {"confirmed": False}, "Okay, I cancelled that pending application.")
     if "my applications" in low or "application status" in low:
         return ("list_my_applications", {}, "Checking your applications.")
-    if "go to home" in low or "open home" in low or low in ("home", "homepage"):
+    if "saved jobs" in low or low in ("show saved", "my saved jobs"):
+        return ("list_saved_jobs", {}, "Opening your saved jobs.")
+    if "compare" in low and ("job" in low or "first" in low or "two" in low):
+        return ("compare_jobs", {"job_refs": ["1", "2"]}, "Comparing the top two jobs for you.")
+    if re.search(r"\b(explain|details?|tell me about)\b.*\b(first|1st|one|1)\b", low):
+        return ("get_job_details", {"job_ref": "1"}, "Opening details for the first job.")
+    if re.search(r"\b(explain|details?|tell me about)\b.*\b(second|2nd|two|2)\b", low):
+        return ("get_job_details", {"job_ref": "2"}, "Opening details for the second job.")
+    if re.search(r"\bapply\b.*\b(first|1st|one|1)\b", low):
+        return ("prepare_job_application", {"job_ref": "1"}, "Sure! Preparing your application for the first job.")
+    if re.search(r"\bapply\b.*\b(second|2nd|two|2)\b", low):
+        return ("prepare_job_application", {"job_ref": "2"}, "Sure! Preparing your application for the second job.")
+
+    # Instant navigation commands (works with or without the word "section")
+    if low in ("go to home", "open home", "go home", "take me home", "home", "homepage", "open homepage"):
         return ("navigate_to_page", {"page": "home"}, "Opening the homepage.")
-    if any(verb in low for verb in ("open ", "go to ", "show ", "take me to ")) and (
-        "section" in low or "page" in low or "tab" in low or "category" in low
-    ):
+    if any(verb in low for verb in ("open ", "go to ", "show ", "take me to ")) and len(low.split()) <= 6:
         for keywords, page_key, msg in (
             (("government", "govt", "govenment"), "government", "Opening Government Jobs."),
             (("private",), "private", "Opening Private Jobs."),
@@ -432,9 +479,45 @@ def _fast_path_intent(
             (("saved",), "saved_jobs", "Opening your saved jobs."),
             (("about",), "about", "Opening About Us."),
             (("contact",), "contact", "Opening Contact Us."),
+            (("all jobs", "latest jobs", "jobs page"), "jobs", "Opening all jobs."),
         ):
             if any(kw in low for kw in keywords):
                 return ("navigate_to_page", {"page": page_key}, msg)
+
+    # Instant straightforward job searches (short, unambiguous utterances)
+    if len(low.split()) <= 8 and any(w in low for w in ("job", "jobs", "internship", "internships", "wfh", "work from home", "remote", "hiring")):
+        if "work from home" in low or "wfh" in low or ("remote" in low and not any(c in low for c in ("hyderabad", "bangalore", "bengaluru", "chennai", "pune"))):
+            s_args: dict[str, Any] = {"work_mode": "remote"}
+            if "fresher" in low:
+                s_args["freshers_only"] = True
+            for kw in ("java", "python", "react", "developer", "data", "marketing"):
+                if kw in low:
+                    s_args["q"] = kw.title()
+                    break
+            return ("search_jobs", s_args, "Finding remote work-from-home jobs for you!")
+        simple_args: dict[str, Any] = {}
+        if "government" in low or "govt" in low or "govenment" in low:
+            simple_args["sector"] = "government"
+        elif "private" in low:
+            simple_args["sector"] = "private"
+        if "fresher" in low:
+            simple_args["freshers_only"] = True
+        if "week" in low or "closing" in low or "urgent" in low:
+            simple_args["closing_within_days"] = 7
+        for city in ("hyderabad", "bengaluru", "bangalore", "chennai", "pune", "visakhapatnam", "vijayawada"):
+            if city in low:
+                simple_args["location"] = "Bengaluru" if city == "bangalore" else city.title()
+                break
+        sal_m = re.search(r"(\d+)\s*lpa", low)
+        if sal_m:
+            simple_args["salary_min_lpa"] = float(sal_m.group(1))
+        for kw in ("java", "python", "react", "nurse", "electrical", "mechanical", "banking", "intern"):
+            if kw in low:
+                simple_args["q"] = kw.title()
+                break
+        if simple_args:
+            return ("search_jobs", simple_args, "Checking matching jobs for you right now!")
+
     if role == "admin":
         if "pending" in low and "job" in low:
             return ("admin_list_pending_jobs", {}, "Checking pending job posts.")

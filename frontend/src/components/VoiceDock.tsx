@@ -80,9 +80,11 @@ export function VoiceDock() {
   const [liveActive, setLiveActive] = useState(false);
   const [listening, setListening] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [userSpeaking, setUserSpeaking] = useState(false);
+  const [handsFreeMode, setHandsFreeMode] = useState(true);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [typedCommand, setTypedCommand] = useState("");
-  const [statusMessage, setStatusMessage] = useState("Tap me and say hi — I'm here to help!");
+  const [statusMessage, setStatusMessage] = useState("Tap me and talk — I'll answer automatically!");
   const [isGreetingWave, setIsGreetingWave] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [externalLink, setExternalLink] = useState<{ url: string; label: string } | null>(null);
@@ -98,6 +100,46 @@ export function VoiceDock() {
   const rtcRef = useRef<LiveVoiceConnection | null>(null);
   const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
   const timerRef = useRef<number | null>(null);
+  const autoListenTimerRef = useRef<number | null>(null);
+  const handsFreeRef = useRef<boolean>(true);
+  const openRef = useRef<boolean>(false);
+  const voiceReplyRef = useRef<boolean>(true);
+  const startVoiceRef = useRef<() => Promise<void>>(async () => undefined);
+
+  useEffect(() => {
+    handsFreeRef.current = handsFreeMode;
+  }, [handsFreeMode]);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
+  useEffect(() => {
+    voiceReplyRef.current = voiceReplyEnabled;
+  }, [voiceReplyEnabled]);
+
+  const clearAutoListenTimer = useCallback(() => {
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoListen = useCallback(
+    (delayMs = 180) => {
+      clearAutoListenTimer();
+      if (!handsFreeRef.current || !openRef.current) return;
+      autoListenTimerRef.current = window.setTimeout(() => {
+        autoListenTimerRef.current = null;
+        if (!handsFreeRef.current || !openRef.current || wavRecorderRef.current) return;
+        void startVoiceRef.current();
+      }, delayMs);
+    },
+    [clearAutoListenTimer]
+  );
+
+  const isStopPhrase = (text: string): boolean =>
+    /\b(stop listening|pause listening|bye|goodbye|see you|shut up|be quiet|go to sleep)\b/i.test(
+      text
+    );
 
   const isSpeaking = statusMessage.includes("Speaking");
   const isThinking =
@@ -170,19 +212,38 @@ export function VoiceDock() {
       setIsGreetingWave(true);
       const waveTimer = window.setTimeout(() => setIsGreetingWave(false), 4200);
       if (voiceReplyEnabled) {
-        speakBrowserText(greeting, setStatusMessage, setReplyAudioUrl);
+        speakBrowserText(greeting, setStatusMessage, setReplyAudioUrl, () => {
+          scheduleAutoListen(400);
+        });
       }
       return () => window.clearTimeout(waveTimer);
     }
-  }, [open, authState, userName, greetedUser, voiceReplyEnabled]);
+  }, [open, authState, userName, greetedUser, voiceReplyEnabled, scheduleAutoListen]);
 
   // Brief friendly wave whenever the user opens the chat panel.
   useEffect(() => {
-    if (!open || authState !== "authenticated") return;
+    if (!open) {
+      clearAutoListenTimer();
+      wavRecorderRef.current?.cancel();
+      wavRecorderRef.current = null;
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      setListening(false);
+      setUserSpeaking(false);
+      stopBrowserSpeech();
+      return;
+    }
+    if (authState !== "authenticated") return;
+    // Pre-warm the backend voice session & WebSocket immediately so the 1st turn is instant!
+    if (!sessionId) {
+      void ensureSession().catch(() => undefined);
+    }
     setIsGreetingWave(true);
     const timer = window.setTimeout(() => setIsGreetingWave(false), 3000);
     return () => window.clearTimeout(timer);
-  }, [open, authState]);
+  }, [open, authState, clearAutoListenTimer, sessionId]);
 
   useEffect(() => {
     const ws = wsRef.current;
@@ -193,12 +254,13 @@ export function VoiceDock() {
 
   useEffect(() => {
     return () => {
+      clearAutoListenTimer();
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       wavRecorderRef.current?.cancel();
       rtcRef.current?.close();
       wsRef.current?.close();
     };
-  }, []);
+  }, [clearAutoListenTimer]);
 
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId;
@@ -250,6 +312,7 @@ export function VoiceDock() {
   async function runUtterance(text: string, speakReply = true) {
     const cleaned = text.trim();
     if (!cleaned) return;
+    clearAutoListenTimer();
     unlockAudioPlayback();
     setChatLog((prev) => [...prev.slice(-9), { role: "user", text: cleaned }]);
     setTypedCommand("");
@@ -270,8 +333,49 @@ export function VoiceDock() {
     }
   }
 
+  async function sendAudioBlob(wavBlob: Blob) {
+    if (wavBlob.size < 16000) {
+      setStatusMessage("Didn't catch that — speak a bit louder or longer!");
+      if (handsFreeRef.current && openRef.current) {
+        scheduleAutoListen(500);
+      }
+      return;
+    }
+    try {
+      setStatusMessage("One sec, catching what you said…");
+      const sid = await ensureSession();
+      const result = await sendVoiceAudio(sid, wavBlob, generationRef.current);
+      const replyText = result.spoken_hint || result.result_summary;
+      const shouldPauseAfter = isStopPhrase(result.transcript);
+      setLastSummary(replyText);
+      setChatLog((prev) => [
+        ...prev.slice(-8),
+        { role: "user", text: result.transcript },
+        { role: "assistant", text: replyText },
+      ]);
+      setStatusMessage(`${result.provider.toUpperCase()} · ${result.tool_name}`);
+      result.ui_commands.forEach(handleCommand);
+      if (voiceReplyRef.current && replyText) {
+        speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl, () => {
+          if (shouldPauseAfter) {
+            setStatusMessage("Okay! Tap me anytime you want to chat again.");
+          } else {
+            scheduleAutoListen(340);
+          }
+        });
+      } else if (!shouldPauseAfter) {
+        scheduleAutoListen(400);
+      }
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : "Could not transcribe voice recording."
+      );
+    }
+  }
+
   async function startBrowserVoice() {
     if (typeof window === "undefined") return;
+    clearAutoListenTimer();
     unlockAudioPlayback();
     if (!navigator.mediaDevices?.getUserMedia) {
       setStatusMessage("Microphone recording is not supported in this browser.");
@@ -279,8 +383,26 @@ export function VoiceDock() {
     }
 
     stopBrowserSpeech();
+    setUserSpeaking(false);
     try {
-      const handle = await startWavRecorder((level) => setMicLevel(level));
+      const handle = await startWavRecorder((level) => setMicLevel(level), {
+        autoStopOnSilence: handsFreeRef.current,
+        silenceMs: 850,
+        minSpeechMs: 180,
+        maxDurationMs: 18000,
+        onSpeechStateChange: (active) => setUserSpeaking(active),
+        onAutoStop: (wavBlob) => {
+          if (timerRef.current !== null) {
+            window.clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          wavRecorderRef.current = null;
+          setListening(false);
+          setUserSpeaking(false);
+          setRecordSeconds(0);
+          void sendAudioBlob(wavBlob);
+        },
+      });
       wavRecorderRef.current = handle;
       const startedAt = Date.now();
       setRecordSeconds(0);
@@ -288,7 +410,11 @@ export function VoiceDock() {
         setRecordSeconds(Math.floor((Date.now() - startedAt) / 1000));
       }, 250);
       setListening(true);
-      setStatusMessage("I'm listening… tap me when you're done");
+      setStatusMessage(
+        handsFreeRef.current
+          ? "I'm all ears — just talk, I'll answer when you pause!"
+          : "I'm listening… tap me when you're done"
+      );
     } catch (err) {
       const name = err instanceof Error ? err.name : "UnknownError";
       const msg = err instanceof Error ? err.message : String(err);
@@ -296,8 +422,12 @@ export function VoiceDock() {
     }
   }
 
+  startVoiceRef.current = startBrowserVoice;
+
   async function stopOrInterrupt() {
+    clearAutoListenTimer();
     stopBrowserSpeech();
+    setUserSpeaking(false);
     if (wavRecorderRef.current) {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
@@ -307,32 +437,7 @@ export function VoiceDock() {
       wavRecorderRef.current = null;
       setListening(false);
       setRecordSeconds(0);
-
-      if (wavBlob.size < 16000) {
-        setStatusMessage("Too short — hold on for 1–2 seconds before tapping to send.");
-        return;
-      }
-      try {
-        setStatusMessage("One sec, catching what you said…");
-        const sid = await ensureSession();
-        const result = await sendVoiceAudio(sid, wavBlob, generationRef.current);
-        const replyText = result.spoken_hint || result.result_summary;
-        setLastSummary(replyText);
-        setChatLog((prev) => [
-          ...prev.slice(-8),
-          { role: "user", text: result.transcript },
-          { role: "assistant", text: replyText },
-        ]);
-        setStatusMessage(`${result.provider.toUpperCase()} · ${result.tool_name}`);
-        result.ui_commands.forEach(handleCommand);
-        if (voiceReplyEnabled && replyText) {
-          speakBrowserText(replyText, setStatusMessage, setReplyAudioUrl);
-        }
-      } catch (err) {
-        setStatusMessage(
-          err instanceof Error ? err.message : "Could not transcribe voice recording."
-        );
-      }
+      await sendAudioBlob(wavBlob);
       return;
     }
     setListening(false);
@@ -346,7 +451,7 @@ export function VoiceDock() {
       rtcRef.current = null;
       setLiveActive(false);
     }
-    setStatusMessage("Tap me and say hi — I'm here to help!");
+    setStatusMessage("Tap me and talk — I'll answer automatically!");
   }
 
   async function runSampleTool(tool: string, args: Record<string, unknown>) {
@@ -369,9 +474,9 @@ export function VoiceDock() {
   }
 
   return (
-    <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-3 px-4">
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2.5 sm:bottom-5 sm:right-6">
       {toast && (
-        <div className="rounded-full border border-white/15 bg-slate-950/90 px-4 py-1.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
+        <div className="rounded-full border border-amber-400/30 bg-slate-950/92 px-4 py-1.5 text-xs font-medium text-amber-100 shadow-2xl backdrop-blur-xl">
           {toast}
         </div>
       )}
@@ -380,12 +485,12 @@ export function VoiceDock() {
         <div
           role="dialog"
           aria-label="VoicePilot Assistant"
-          className="relative w-[92vw] max-w-md overflow-hidden rounded-[28px] border border-white/15 bg-slate-950/88 text-white shadow-[0_24px_80px_-12px_rgba(79,70,229,0.55)] backdrop-blur-2xl"
+          className="relative w-[92vw] max-w-[390px] overflow-hidden rounded-[28px] border border-amber-300/25 bg-[#120d17]/92 text-white shadow-[0_24px_80px_-10px_rgba(249,115,22,0.45)] backdrop-blur-2xl"
         >
-          {/* Apple Intelligence-style glowing bottom rim */}
+          {/* Warm glowing amber rim matching our floating mascot */}
           <div
-            className={`siri-edge-glow absolute inset-x-0 bottom-0 h-1 transition-opacity duration-300 ${
-              listening || isSpeaking || liveActive ? "opacity-100" : "opacity-45"
+            className={`absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-amber-500 via-yellow-300 to-orange-500 transition-opacity duration-300 ${
+              listening || isSpeaking || liveActive ? "opacity-100" : "opacity-50"
             }`}
           />
 
@@ -393,42 +498,69 @@ export function VoiceDock() {
           <div className="flex items-center justify-between px-5 pt-4">
             <div className="flex items-center gap-2">
               <span className="relative flex h-2.5 w-2.5">
-                <span className="friend-online-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
+                <span className="friend-online-ping absolute inline-flex h-full w-full rounded-full bg-amber-400" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
               </span>
               <div className="leading-tight">
-                <span className="block text-xs font-semibold tracking-wide text-white">
+                <span className="block text-xs font-semibold tracking-wide text-amber-50">
                   {authState === "authenticated" && firstName
                     ? `Hey, ${firstName}!`
                     : "VoicePilot"}
                 </span>
-                <span className="block text-[10px] text-slate-300/90">
+                <span className="block text-[10px] text-amber-200/80">
                   {listening
-                    ? "Listening to you…"
+                    ? userSpeaking
+                      ? "Hearing you loud & clear!"
+                      : "I’m all ears — speak anytime"
                     : isSpeaking
-                      ? "Talking with you"
+                      ? "Answering you…"
                       : isThinking
-                        ? "Thinking…"
-                        : "Your friendly job buddy"}
+                        ? "Thinking it over…"
+                        : "Your living job buddy"}
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {authState === "authenticated" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoiceReplyEnabled((prev) => {
-                      if (prev) stopBrowserSpeech();
-                      return !prev;
-                    });
-                  }}
-                  aria-label={voiceReplyEnabled ? "Mute AI voice" : "Unmute AI voice"}
-                  className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20"
-                >
-                  {voiceReplyEnabled ? "🔊" : "🔇"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHandsFreeMode((prev) => {
+                        const next = !prev;
+                        if (!next) {
+                          clearAutoListenTimer();
+                          setStatusMessage("Hands-free off — tap me to talk & send.");
+                        } else {
+                          setStatusMessage("Hands-free on — I'll answer when you pause!");
+                        }
+                        return next;
+                      });
+                    }}
+                    title="Auto-detect when you stop speaking and auto-listen after each reply"
+                    className={`rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide transition ${
+                      handsFreeMode
+                        ? "bg-amber-400/25 text-amber-200 ring-1 ring-amber-300/45 hover:bg-amber-400/35"
+                        : "bg-white/10 text-slate-300 hover:bg-white/20"
+                    }`}
+                  >
+                    {handsFreeMode ? "AUTO ON" : "AUTO OFF"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceReplyEnabled((prev) => {
+                        if (prev) stopBrowserSpeech();
+                        return !prev;
+                      });
+                    }}
+                    aria-label={voiceReplyEnabled ? "Mute AI voice" : "Unmute AI voice"}
+                    className="rounded-full bg-white/10 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20"
+                  >
+                    {voiceReplyEnabled ? "🔊" : "🔇"}
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -468,7 +600,7 @@ export function VoiceDock() {
                     <Link
                       href={`/login?next=${encodeURIComponent(pathname || "/")}`}
                       onClick={() => setOpen(false)}
-                      className="rounded-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-pink-500 px-5 py-2 text-xs font-bold text-white shadow-lg transition hover:opacity-90"
+                      className="rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 px-5 py-2 text-xs font-bold text-slate-950 shadow-lg transition hover:brightness-110"
                     >
                       Sign in
                     </Link>
@@ -511,25 +643,36 @@ export function VoiceDock() {
                 )}
               </div>
 
-              {/* Center Interactive Friendly Person Avatar */}
-              <div className="my-4 flex flex-col items-center gap-2.5">
+              {/* Center Interactive Full-Body Retro Mascot */}
+              <div className="my-2 flex flex-col items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     if (listening || liveActive) {
                       void stopOrInterrupt();
+                    } else if (isSpeaking) {
+                      clearAutoListenTimer();
+                      stopBrowserSpeech();
+                      void startBrowserVoice();
                     } else {
                       void startBrowserVoice();
                     }
                   }}
                   aria-label={
                     listening
-                      ? "Stop listening and send your message"
-                      : "Tap your VoicePilot friend to talk"
+                      ? "Stop listening and send your message now"
+                      : isSpeaking
+                        ? "Interrupt and speak now"
+                        : "Tap VoicePilot to start talking hands-free"
                   }
-                  className="group rounded-full transition-transform hover:scale-[1.03] active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-cyan-400/70"
+                  className="group rounded-3xl transition-transform hover:scale-[1.03] active:scale-[0.97] focus:outline-none focus:ring-2 focus:ring-amber-300/70"
                 >
-                  <FriendAvatar mood={avatarMood} level={micLevel} size="lg" />
+                  <FriendAvatar
+                    mood={avatarMood}
+                    level={micLevel}
+                    userSpeaking={userSpeaking}
+                    size="lg"
+                  />
                 </button>
 
                 {/* Live reactive sound bars while listening */}
@@ -538,7 +681,9 @@ export function VoiceDock() {
                     {[0.35, 0.7, 1, 0.7, 0.35].map((mult, idx) => (
                       <span
                         key={idx}
-                        className="w-1 rounded-full bg-emerald-400 transition-all duration-75"
+                        className={`w-1.5 rounded-full transition-all duration-75 ${
+                          userSpeaking ? "bg-emerald-400" : "bg-amber-300/75"
+                        }`}
                         style={{
                           height: `${Math.max(5, Math.min(16, Math.round(micLevel * 0.42 * mult) + 5))}px`,
                         }}
@@ -547,11 +692,15 @@ export function VoiceDock() {
                   </span>
                 )}
 
-                <p className="text-center text-[11px] font-medium text-slate-200/90">
+                <p className="text-center text-[11px] font-medium text-amber-100/90">
                   {listening
-                    ? `Listening (${recordSeconds}s) · ${micLevel > 5 ? "I hear you!" : "Go ahead, speak up"}`
+                    ? handsFreeMode
+                      ? userSpeaking
+                        ? `Hearing you (${recordSeconds}s) — pause when done & I'll answer!`
+                        : `Listening (${recordSeconds}s) — go ahead, start speaking…`
+                      : `Listening (${recordSeconds}s) — tap me to send`
                     : isSpeaking
-                      ? "Talking to you… tap me to interrupt"
+                      ? "Talking… tap me anytime to interrupt!"
                       : statusMessage}
                 </p>
               </div>
@@ -561,6 +710,7 @@ export function VoiceDock() {
                 <div className="mb-3 flex items-center gap-2">
                   <audio
                     controls
+                    crossOrigin="use-credentials"
                     src={replyAudioUrl}
                     className="h-8 flex-1 opacity-90"
                     aria-label="AI voice reply player"
@@ -709,7 +859,7 @@ export function VoiceDock() {
         </div>
       )}
 
-      {/* Floating Collapsed Friendly Companion Launcher */}
+      {/* Floating Full-Body Retro Mascot Launcher (waves automatically right on the site!) */}
       {!open && (
         <button
           type="button"
@@ -717,19 +867,20 @@ export function VoiceDock() {
             unlockAudioPlayback();
             setOpen(true);
           }}
-          aria-label="Talk to your VoicePilot friend"
-          className="group flex items-center gap-2.5 rounded-full border border-white/20 bg-slate-950/90 p-1 pr-4 shadow-[0_12px_40px_rgba(99,102,241,0.5)] backdrop-blur-xl transition hover:scale-105 hover:border-indigo-300/40"
+          aria-label="Talk to VoicePilot"
+          className="group flex flex-col items-center focus:outline-none"
         >
-          <FriendAvatar mood={liveActive ? "listening" : isSpeaking ? "speaking" : "idle"} level={micLevel} size="sm" />
-          <span className="text-left leading-tight">
-            <span className="block text-xs font-semibold tracking-wide text-white">
-              {authState === "authenticated" && firstName
-                ? `Hey ${firstName}, let’s talk`
-                : "Meet VoicePilot"}
-            </span>
-            <span className="block text-[10px] text-emerald-300/90">
-              {authState === "authenticated" ? "Online · Tap to chat" : "Your job buddy"}
-            </span>
+          <span className="-mb-2 transition-transform duration-200 group-hover:-translate-y-1.5 group-hover:scale-105">
+            <FriendAvatar
+              mood={liveActive ? "listening" : isSpeaking ? "speaking" : "idle"}
+              level={micLevel}
+              size="sm"
+            />
+          </span>
+          <span className="rounded-full border border-amber-300/40 bg-[#1a1110]/92 px-3 py-1 text-[11px] font-bold tracking-wide text-amber-100 shadow-[0_8px_24px_rgba(249,115,22,0.4)] backdrop-blur-xl transition group-hover:border-amber-200/80 group-hover:bg-[#2a1710]">
+            {authState === "authenticated" && firstName
+              ? `Hey ${firstName}!`
+              : "Tap to talk!"}
           </span>
         </button>
       )}
