@@ -474,9 +474,9 @@ export function VoiceDock() {
   }
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2.5 sm:bottom-5 sm:right-6">
+    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2 sm:bottom-5 sm:right-6">
       {toast && (
-        <div className="rounded-full border border-amber-400/30 bg-slate-950/92 px-4 py-1.5 text-xs font-medium text-amber-100 shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-auto rounded-full border border-white/60 bg-white/70 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg backdrop-blur-xl">
           {toast}
         </div>
       )}
@@ -485,43 +485,21 @@ export function VoiceDock() {
         <div
           role="dialog"
           aria-label="VoicePilot Assistant"
-          className="relative w-[92vw] max-w-[390px] overflow-hidden rounded-[28px] border border-amber-300/25 bg-[#120d17]/92 text-white shadow-[0_24px_80px_-10px_rgba(249,115,22,0.45)] backdrop-blur-2xl"
+          className="pointer-events-none relative flex w-[92vw] max-w-[360px] flex-col items-end gap-2 bg-transparent"
         >
-          {/* Warm glowing amber rim matching our floating mascot */}
-          <div
-            className={`absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-amber-500 via-yellow-300 to-orange-500 transition-opacity duration-300 ${
-              listening || isSpeaking || liveActive ? "opacity-100" : "opacity-50"
-            }`}
-          />
+          {/* Floating Translucent Micro-Toolbar Pill */}
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/60 bg-white/45 px-3 py-1.5 shadow-[0_8px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl">
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="friend-online-ping absolute inline-flex h-full w-full rounded-full bg-amber-500" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+            </span>
+            <span className="text-[11px] font-bold tracking-wide text-slate-900">
+              {authState === "authenticated" && firstName
+                ? `Hey, ${firstName}!`
+                : "VoicePilot"}
+            </span>
 
-          {/* Header bar */}
-          <div className="flex items-center justify-between px-5 pt-4">
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="friend-online-ping absolute inline-flex h-full w-full rounded-full bg-amber-400" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
-              </span>
-              <div className="leading-tight">
-                <span className="block text-xs font-semibold tracking-wide text-amber-50">
-                  {authState === "authenticated" && firstName
-                    ? `Hey, ${firstName}!`
-                    : "VoicePilot"}
-                </span>
-                <span className="block text-[10px] text-amber-200/80">
-                  {listening
-                    ? userSpeaking
-                      ? "Hearing you loud & clear!"
-                      : "I’m all ears — speak anytime"
-                    : isSpeaking
-                      ? "Answering you…"
-                      : isThinking
-                        ? "Thinking it over…"
-                        : "Your living job buddy"}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
+            <div className="ml-1 flex items-center gap-1">
               {authState === "authenticated" && (
                 <>
                   <button
@@ -539,10 +517,10 @@ export function VoiceDock() {
                       });
                     }}
                     title="Auto-detect when you stop speaking and auto-listen after each reply"
-                    className={`rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide transition ${
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide transition ${
                       handsFreeMode
-                        ? "bg-amber-400/25 text-amber-200 ring-1 ring-amber-300/45 hover:bg-amber-400/35"
-                        : "bg-white/10 text-slate-300 hover:bg-white/20"
+                        ? "bg-amber-500/25 text-amber-900 ring-1 ring-amber-500/50 hover:bg-amber-500/35"
+                        : "bg-slate-900/10 text-slate-700 hover:bg-slate-900/20"
                     }`}
                   >
                     {handsFreeMode ? "AUTO ON" : "AUTO OFF"}
@@ -556,7 +534,7 @@ export function VoiceDock() {
                       });
                     }}
                     aria-label={voiceReplyEnabled ? "Mute AI voice" : "Unmute AI voice"}
-                    className="rounded-full bg-white/10 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20"
+                    className="rounded-full bg-slate-900/10 px-1.5 py-0.5 text-[11px] text-slate-800 transition hover:bg-slate-900/20"
                   >
                     {voiceReplyEnabled ? "🔊" : "🔇"}
                   </button>
@@ -566,10 +544,10 @@ export function VoiceDock() {
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Close voice assistant"
-                className="rounded-full bg-white/10 p-1.5 text-slate-300 transition hover:bg-white/20 hover:text-white"
+                className="rounded-full bg-slate-900/10 p-1 text-slate-700 transition hover:bg-slate-900/20 hover:text-slate-950"
               >
                 <svg
-                  className="h-3.5 w-3.5"
+                  className="h-3 w-3"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -583,44 +561,51 @@ export function VoiceDock() {
           </div>
 
           {authState !== "authenticated" ? (
-            <div className="px-6 pb-7 pt-5 text-center">
-              <div className="mb-4 flex justify-center">
+            <div className="flex w-full flex-col items-end gap-2">
+              {/* Transparent frosted speech card floating next to the mascot */}
+              <div className="pointer-events-auto max-w-[300px] rounded-3xl rounded-br-md border border-white/65 bg-white/55 px-4 py-3 text-right shadow-[0_12px_36px_rgba(15,23,42,0.12)] backdrop-blur-xl">
+                <h2 className="text-sm font-bold tracking-tight text-slate-900">
+                  {authState === "checking"
+                    ? "One sec, checking in…"
+                    : "Hi! I’m your VoicePilot friend"}
+                </h2>
+                {authState === "guest" && (
+                  <>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                      Sign in and I&rsquo;ll greet you by name, listen automatically, and help
+                      you find, compare, and apply for jobs!
+                    </p>
+                    <div className="mt-3 flex justify-end gap-2">
+                      <Link
+                        href={`/register?next=${encodeURIComponent(pathname || "/")}`}
+                        onClick={() => setOpen(false)}
+                        className="rounded-full border border-white/70 bg-white/65 px-3.5 py-1.5 text-[11px] font-semibold text-slate-800 transition hover:bg-white/90"
+                      >
+                        Create Account
+                      </Link>
+                      <Link
+                        href={`/login?next=${encodeURIComponent(pathname || "/")}`}
+                        onClick={() => setOpen(false)}
+                        className="rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 px-4 py-1.5 text-[11px] font-bold text-slate-950 shadow-md transition hover:brightness-110"
+                      >
+                        Sign in
+                      </Link>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Mascot floats COMPLETELY FREE with zero box behind it! */}
+              <div className="pointer-events-auto pr-1">
                 <FriendAvatar mood="guest" size="lg" />
               </div>
-              <h2 className="text-lg font-bold tracking-tight text-white">
-                {authState === "checking" ? "One sec, checking in…" : "Hi! I’m your VoicePilot friend"}
-              </h2>
-              {authState === "guest" && (
-                <>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                    Sign in and I&rsquo;ll greet you by name, chat with you out loud, and help
-                    you find, compare, and apply for jobs together.
-                  </p>
-                  <div className="mt-5 flex justify-center gap-2.5">
-                    <Link
-                      href={`/login?next=${encodeURIComponent(pathname || "/")}`}
-                      onClick={() => setOpen(false)}
-                      className="rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 px-5 py-2 text-xs font-bold text-slate-950 shadow-lg transition hover:brightness-110"
-                    >
-                      Sign in
-                    </Link>
-                    <Link
-                      href={`/register?next=${encodeURIComponent(pathname || "/")}`}
-                      onClick={() => setOpen(false)}
-                      className="rounded-full border border-white/20 bg-white/10 px-5 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
-                    >
-                      Create Account
-                    </Link>
-                  </div>
-                </>
-              )}
             </div>
           ) : (
-            <div className="px-5 pb-5 pt-3">
-              {/* Friendly Speech Bubble Captions */}
-              <div className="max-h-36 min-h-[44px] space-y-2 overflow-y-auto px-1">
+            <div className="flex w-full flex-col items-end gap-2">
+              {/* Floating Transparent Speech Bubbles (no opaque container!) */}
+              <div className="pointer-events-auto flex max-h-40 w-full flex-col gap-1.5 overflow-y-auto px-1">
                 {chatLog.length > 0 ? (
-                  chatLog.slice(-4).map((entry, idx) => (
+                  chatLog.slice(-3).map((entry, idx) => (
                     <div
                       key={idx}
                       className={`flex ${entry.role === "user" ? "justify-end" : "justify-start"}`}
@@ -628,8 +613,8 @@ export function VoiceDock() {
                       <p
                         className={
                           entry.role === "user"
-                            ? "max-w-[85%] rounded-2xl rounded-br-sm bg-cyan-500/20 px-3 py-1.5 text-xs font-medium text-cyan-100 ring-1 ring-cyan-400/30"
-                            : "max-w-[90%] rounded-2xl rounded-bl-sm bg-white/10 px-3 py-1.5 text-[13px] font-medium leading-snug text-white ring-1 ring-white/15"
+                            ? "max-w-[82%] rounded-2xl rounded-br-sm border border-amber-300/60 bg-amber-400/75 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-md backdrop-blur-md"
+                            : "max-w-[88%] rounded-2xl rounded-bl-sm border border-white/75 bg-white/65 px-3.5 py-2 text-[13px] font-medium leading-snug text-slate-900 shadow-lg backdrop-blur-xl"
                         }
                       >
                         {entry.text}
@@ -637,14 +622,62 @@ export function VoiceDock() {
                     </div>
                   ))
                 ) : (
-                  <p className="text-center text-sm font-medium text-slate-300">
-                    Hey friend! Ask me to find jobs, open sections, or apply together.
+                  <p className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm border border-white/70 bg-white/60 px-3.5 py-2 text-right text-xs font-medium text-slate-800 shadow-md backdrop-blur-xl">
+                    Hey friend! Just start speaking or tap me below.
                   </p>
                 )}
               </div>
 
-              {/* Center Interactive Full-Body Retro Mascot */}
-              <div className="my-2 flex flex-col items-center gap-1.5">
+              {externalLink && (
+                <a
+                  href={externalLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  className="pointer-events-auto rounded-full border border-emerald-400/60 bg-emerald-500/80 px-4 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md hover:bg-emerald-500"
+                >
+                  {externalLink.label} ↗
+                </a>
+              )}
+
+              {pendingConfirmation && (
+                <div className="pointer-events-auto w-full rounded-2xl border border-amber-400/60 bg-amber-50/85 p-3 text-xs text-slate-900 shadow-xl backdrop-blur-xl">
+                  <p className="font-bold text-amber-900">Confirm Admin Action</p>
+                  <p className="mt-1 text-slate-800">{pendingConfirmation.summary_text}</p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch(
+                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/approve`,
+                          { method: "POST", credentials: "include" }
+                        );
+                        setStatusMessage(res.ok ? "Approved & saved." : `Failed (${res.status})`);
+                        setPendingConfirmation(null);
+                      }}
+                      className="flex-1 rounded-full bg-emerald-600 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch(
+                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/reject`,
+                          { method: "POST", credentials: "include" }
+                        );
+                        setStatusMessage("Cancelled.");
+                        setPendingConfirmation(null);
+                      }}
+                      className="flex-1 rounded-full bg-slate-900/10 py-1.5 font-semibold text-slate-800 hover:bg-slate-900/20"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* FREE-FLOATING LIVING MASCOT — ZERO BOX BEHIND IT! */}
+              <div className="pointer-events-auto flex flex-col items-center self-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -665,7 +698,7 @@ export function VoiceDock() {
                         ? "Interrupt and speak now"
                         : "Tap VoicePilot to start talking hands-free"
                   }
-                  className="group rounded-3xl transition-transform hover:scale-[1.03] active:scale-[0.97] focus:outline-none focus:ring-2 focus:ring-amber-300/70"
+                  className="group rounded-full bg-transparent transition-transform hover:scale-[1.04] active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                   <FriendAvatar
                     mood={avatarMood}
@@ -675,44 +708,45 @@ export function VoiceDock() {
                   />
                 </button>
 
-                {/* Live reactive sound bars while listening */}
-                {listening && (
-                  <span className="flex h-4 items-center gap-1" aria-hidden="true">
-                    {[0.35, 0.7, 1, 0.7, 0.35].map((mult, idx) => (
-                      <span
-                        key={idx}
-                        className={`w-1.5 rounded-full transition-all duration-75 ${
-                          userSpeaking ? "bg-emerald-400" : "bg-amber-300/75"
-                        }`}
-                        style={{
-                          height: `${Math.max(5, Math.min(16, Math.round(micLevel * 0.42 * mult) + 5))}px`,
-                        }}
-                      />
-                    ))}
+                {/* Live sound bars + ultra-light status pill floating under boots */}
+                <div className="-mt-1 flex items-center gap-1.5 rounded-full border border-white/60 bg-white/55 px-3 py-1 shadow-md backdrop-blur-xl">
+                  {listening && (
+                    <span className="flex h-3 items-center gap-0.5" aria-hidden="true">
+                      {[0.4, 0.8, 1, 0.7].map((mult, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-1 rounded-full transition-all duration-75 ${
+                            userSpeaking ? "bg-emerald-500" : "bg-amber-500/80"
+                          }`}
+                          style={{
+                            height: `${Math.max(4, Math.min(12, Math.round(micLevel * 0.34 * mult) + 4))}px`,
+                          }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                  <span className="text-[11px] font-semibold text-slate-800">
+                    {listening
+                      ? handsFreeMode
+                        ? userSpeaking
+                          ? `Hearing you (${recordSeconds}s) — pause to send`
+                          : `Listening (${recordSeconds}s)… speak anytime`
+                        : `Listening (${recordSeconds}s) — tap to send`
+                      : isSpeaking
+                        ? "Talking… tap me to interrupt"
+                        : statusMessage}
                   </span>
-                )}
-
-                <p className="text-center text-[11px] font-medium text-amber-100/90">
-                  {listening
-                    ? handsFreeMode
-                      ? userSpeaking
-                        ? `Hearing you (${recordSeconds}s) — pause when done & I'll answer!`
-                        : `Listening (${recordSeconds}s) — go ahead, start speaking…`
-                      : `Listening (${recordSeconds}s) — tap me to send`
-                    : isSpeaking
-                      ? "Talking… tap me anytime to interrupt!"
-                      : statusMessage}
-                </p>
+                </div>
               </div>
 
-              {/* Inline Audio Player & Replay */}
+              {/* Inline Audio Replay Pill (translucent glass) */}
               {replyAudioUrl && (
-                <div className="mb-3 flex items-center gap-2">
+                <div className="pointer-events-auto flex w-full items-center gap-1.5 rounded-full border border-white/65 bg-white/50 px-2 py-1 shadow-md backdrop-blur-xl">
                   <audio
                     controls
                     crossOrigin="use-credentials"
                     src={replyAudioUrl}
-                    className="h-8 flex-1 opacity-90"
+                    className="h-7 flex-1"
                     aria-label="AI voice reply player"
                   />
                   {lastSummary && (
@@ -722,7 +756,7 @@ export function VoiceDock() {
                         unlockAudioPlayback();
                         speakBrowserText(lastSummary, setStatusMessage, setReplyAudioUrl);
                       }}
-                      className="rounded-full bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/20"
+                      className="rounded-full bg-slate-900/10 px-2 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-900/20"
                     >
                       ↻
                     </button>
@@ -730,83 +764,35 @@ export function VoiceDock() {
                 </div>
               )}
 
-              {externalLink && (
-                <a
-                  href={externalLink.url}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                  className="mb-3 block rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-center text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
-                >
-                  {externalLink.label} ↗
-                </a>
-              )}
-
-              {pendingConfirmation && (
-                <div className="mb-3 rounded-2xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs text-amber-100">
-                  <p className="font-bold text-amber-200">Confirm Admin Action</p>
-                  <p className="mt-1">{pendingConfirmation.summary_text}</p>
-                  <div className="mt-2.5 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await fetch(
-                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/approve`,
-                          { method: "POST", credentials: "include" }
-                        );
-                        setStatusMessage(res.ok ? "Approved & saved." : `Failed (${res.status})`);
-                        setPendingConfirmation(null);
-                      }}
-                      className="flex-1 rounded-full bg-emerald-500 py-1.5 font-semibold text-white hover:bg-emerald-600"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await fetch(
-                          `${API_BASE}/admin/confirmations/${pendingConfirmation.confirmation_id}/reject`,
-                          { method: "POST", credentials: "include" }
-                        );
-                        setStatusMessage("Cancelled.");
-                        setPendingConfirmation(null);
-                      }}
-                      className="flex-1 rounded-full bg-white/15 py-1.5 font-semibold text-white hover:bg-white/25"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Frosted Glass Input Pill */}
+              {/* Slim Crystal-Glass Input Capsule */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void runUtterance(typedCommand, true);
                 }}
-                className="flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1.5"
+                className="pointer-events-auto flex w-full items-center gap-1.5 rounded-full border border-white/70 bg-white/50 px-3 py-1.5 shadow-[0_8px_30px_rgba(15,23,42,0.12)] backdrop-blur-xl transition focus-within:bg-white/70 focus-within:ring-2 focus-within:ring-amber-400/60"
               >
                 <input
                   type="text"
                   value={typedCommand}
                   onChange={(e) => setTypedCommand(e.target.value)}
-                  placeholder="Type or tap me to talk…"
-                  className="flex-1 bg-transparent px-1 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                  placeholder="Type or just talk…"
+                  className="flex-1 bg-transparent px-1 text-xs font-medium text-slate-900 placeholder:text-slate-600 focus:outline-none"
                 />
                 <button
                   type="submit"
-                  className="rounded-full bg-white/20 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-white/30"
+                  className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-3 py-1 text-[11px] font-bold text-slate-950 shadow-sm transition hover:brightness-110"
                 >
                   Send
                 </button>
               </form>
 
-              {/* Subtle footer controls */}
-              <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
+              {/* Subtle Transparent Footer Actions */}
+              <div className="pointer-events-auto flex w-full items-center justify-between px-2 text-[10px] font-semibold">
                 <button
                   type="button"
                   onClick={() => setShowShortcuts((prev) => !prev)}
-                  className="hover:text-white"
+                  className="rounded-full bg-white/45 px-2.5 py-0.5 text-slate-800 backdrop-blur-md transition hover:bg-white/75"
                 >
                   {showShortcuts ? "Hide commands" : "Quick commands"}
                 </button>
@@ -815,7 +801,7 @@ export function VoiceDock() {
                     type="button"
                     onClick={startLiveVoice}
                     title="Optional OpenAI Realtime WebRTC (requires paid key)"
-                    className="hover:text-cyan-300"
+                    className="rounded-full bg-white/45 px-2.5 py-0.5 text-slate-700 backdrop-blur-md transition hover:bg-white/75 hover:text-indigo-700"
                   >
                     Live WebRTC
                   </button>
@@ -823,13 +809,13 @@ export function VoiceDock() {
               </div>
 
               {showShortcuts && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <div className="pointer-events-auto flex w-full flex-wrap justify-end gap-1.5">
                   {SAMPLE_TOOL_COMMANDS.map((cmd) => (
                     <button
                       key={cmd.label}
                       type="button"
                       onClick={() => void runSampleTool(cmd.tool, cmd.args)}
-                      className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/20 hover:text-white"
+                      className="rounded-full border border-white/70 bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-slate-800 shadow-sm backdrop-blur-md transition hover:bg-white/85"
                     >
                       {cmd.label}
                     </button>
@@ -839,14 +825,14 @@ export function VoiceDock() {
                       <button
                         type="button"
                         onClick={() => void runSampleTool("admin_list_pending_jobs", {})}
-                        className="rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
+                        className="rounded-full border border-amber-500/50 bg-amber-300/60 px-2.5 py-1 text-[11px] font-semibold text-slate-900 backdrop-blur-md hover:bg-amber-300/85"
                       >
                         Pending jobs
                       </button>
                       <button
                         type="button"
                         onClick={() => void runSampleTool("admin_list_expiring_jobs", { days: 1 })}
-                        className="rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
+                        className="rounded-full border border-amber-500/50 bg-amber-300/60 px-2.5 py-1 text-[11px] font-semibold text-slate-900 backdrop-blur-md hover:bg-amber-300/85"
                       >
                         Expiring tomorrow
                       </button>
@@ -859,7 +845,7 @@ export function VoiceDock() {
         </div>
       )}
 
-      {/* Floating Full-Body Retro Mascot Launcher (waves automatically right on the site!) */}
+      {/* Floating Full-Body Retro Mascot Launcher (waves right on the site!) */}
       {!open && (
         <button
           type="button"
@@ -868,7 +854,7 @@ export function VoiceDock() {
             setOpen(true);
           }}
           aria-label="Talk to VoicePilot"
-          className="group flex flex-col items-center focus:outline-none"
+          className="pointer-events-auto group flex flex-col items-center focus:outline-none"
         >
           <span className="-mb-2 transition-transform duration-200 group-hover:-translate-y-1.5 group-hover:scale-105">
             <FriendAvatar
@@ -877,7 +863,7 @@ export function VoiceDock() {
               size="sm"
             />
           </span>
-          <span className="rounded-full border border-amber-300/40 bg-[#1a1110]/92 px-3 py-1 text-[11px] font-bold tracking-wide text-amber-100 shadow-[0_8px_24px_rgba(249,115,22,0.4)] backdrop-blur-xl transition group-hover:border-amber-200/80 group-hover:bg-[#2a1710]">
+          <span className="rounded-full border border-white/75 bg-white/55 px-3 py-1 text-[11px] font-bold tracking-wide text-slate-900 shadow-[0_8px_24px_rgba(249,115,22,0.28)] backdrop-blur-xl transition group-hover:bg-white/85">
             {authState === "authenticated" && firstName
               ? `Hey ${firstName}!`
               : "Tap to talk!"}
